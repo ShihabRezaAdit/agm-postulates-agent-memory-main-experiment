@@ -169,8 +169,9 @@ def gen_cases(seed, n_per_class, n_ent=8, p_told=0.6, n_inert=6):
                         cands.append((c, phi))
         if not cands:
             continue
-        # pick the rarest still-needed class first so the quotas fill evenly
-        order = sorted(set(c for c, _ in cands), key=lambda c: -need[c])
+        # pick the class with the most remaining quota first so the quotas fill evenly; ties are broken by the
+        # fixed order of CLASSES (not by set iteration order, which depends on the string-hash seed)
+        order = sorted({c for c, _ in cands}, key=lambda c: (-need[c], CLASSES.index(c)))
         c = order[0]
         phi = rng.choice([p for cc, p in cands if cc == c])
         need[c] -= 1

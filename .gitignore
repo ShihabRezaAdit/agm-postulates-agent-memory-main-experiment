@@ -1,6 +1,6 @@
 # results and logs (never committed; results move by scp only)
 results/
-results_repro/
+results_repro*/
 results_llm/
 logs/
 *.log
@@ -29,3 +29,5 @@ hf_cache/
 dev/
 *.tex
 *.pdf
+# local backups of replaced files
+_backup/

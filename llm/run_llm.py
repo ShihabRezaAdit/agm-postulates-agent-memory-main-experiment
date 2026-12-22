@@ -9,9 +9,17 @@ One result file per (model, encoder label, seed) shard: <out>/<tag>/rows_<model>
 per-call timing file calls_<...>.csv next to it. Systems that do not use the encoder (FullContext and both
 KernelWrite rows) are written under the encoder label "none" and are therefore run once per model and reused for
 every encoder. Existing rows are never overwritten: a rerun skips every (system, case) already written (resume).
-Every invocation writes a provenance record provenance_<model>_<enc>_<start time>.json.
+Every invocation writes a provenance record provenance_<model>_<enc>_<start time>[_shard<i>of<N>]_pid<pid>.json.
+
+Parallel runs (slurm/launch_parallel.sh): --shard i/N keeps only the cases whose position in the ordered list of
+(seed, case index) pairs is i modulo N, so N processes cover disjoint shards. Each process writes its own files
+<out>/<tag>/shards/rows_<model>_<enc>_seed<seed>.shard<i>of<N>.csv (and calls_...), and llm/merge_shards.py joins
+them into the usual rows_<model>_<enc>_seed<seed>.csv after checking completeness by unique keys. Case generation
+does not depend on the shard, so a sharded run gives the same rows as a single-process run (llm/test_sharding.py).
+Resume checks every existing rows file of the same (model, encoder label, seed), merged or sharded, so a case is
+never run twice, even when the number of shards changes between attempts.
 """
-import argparse, csv, datetime, hashlib, json, os, platform, socket, subprocess, sys, time
+import argparse, csv, datetime, glob, hashlib, json, os, platform, socket, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import determinism  # noqa: F401  (fixes PYTHONHASHSEED so that generated cases are identical across processes)
@@ -84,11 +92,25 @@ def gpu_name():
         return None
 
 
-def done_keys(path):
-    if not os.path.exists(path):
-        return set()
-    with open(path, newline="") as fh:
-        return {(r["system"], r["case"]) for r in csv.DictReader(fh)}
+def done_keys(paths):
+    keys = set()
+    for path in paths:
+        if os.path.exists(path):
+            with open(path, newline="") as fh:
+                keys |= {(r["system"], r["case"]) for r in csv.DictReader(fh)}
+    return keys
+
+
+def parse_shard(text):
+    if text is None:
+        return None
+    try:
+        i, n = (int(x) for x in text.split("/"))
+    except ValueError:
+        sys.exit(f"--shard must look like i/N, got {text!r}")
+    if not (n >= 1 and 0 <= i < n):
+        sys.exit(f"--shard {text}: need 0 <= i < N")
+    return i, n
 
 
 def open_append(path, fields):
@@ -113,7 +135,9 @@ def main():
     ap.add_argument("--n-inert", type=int, default=20)
     ap.add_argument("--tag", required=True, help="output tag, for example trial or main")
     ap.add_argument("--out", default=os.path.join(HERE, "..", "results_llm"))
+    ap.add_argument("--shard", default=None, help="i/N: run only shard i of N (disjoint by seed and case index)")
     a = ap.parse_args()
+    shard = parse_shard(a.shard)
 
     seeds = list(range(a.seed_start, a.seed_start + a.seeds))
     check_seeds(a.mode, a.model, seeds)
@@ -124,6 +148,10 @@ def main():
 
     outdir = os.path.abspath(os.path.join(a.out, a.tag))
     os.makedirs(outdir, exist_ok=True)
+    sharddir = os.path.join(outdir, "shards")
+    if shard:
+        os.makedirs(sharddir, exist_ok=True)
+    stag = f".shard{shard[0]}of{shard[1]}" if shard else ""
     started = datetime.datetime.now(datetime.timezone.utc)
     llm = L.MockModel() if a.model == "mock" else L.HFModel(a.model)
     emb = STEmb(a.embedder) if a.embedder in L.EMBEDDERS else make_emb(a.embedder)
@@ -135,21 +163,31 @@ def main():
                 python_hash_seed=os.environ.get("PYTHONHASHSEED"), versions=versions(), git_commit=git_commit(),
                 prompt_sha256=L.prompt_hash(), code_sha256={f: file_hash(os.path.join(HERE, f)) for f in ("llm_backend.py", "run_llm.py")},
                 host=socket.gethostname(), slurm_job_id=os.environ.get("SLURM_JOB_ID"), gpu=gpu_name(),
-                start_utc=started.isoformat(), argv=sys.argv)
-    prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}.json")
+                start_utc=started.isoformat(), argv=sys.argv,
+                shard=None if not shard else dict(index=shard[0], count=shard[1], rule="position of (seed, case index) modulo count"),
+                cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"))
+    prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
+                                     f"{stag.replace('.', '_')}_pid{os.getpid()}.json")
     json.dump(prov, open(prov_path, "w"), indent=1)
 
     written = skipped = 0
+    position = -1                      # position of (seed, case index) in the ordered list of all cases of this run
     for seed in seeds:
         files = {}
-        for enc in {(a.embedder if L.SYSTEMS[n][1] else "none") for n in names}:
-            rows = os.path.join(outdir, f"rows_{a.model}_{enc}_seed{seed}.csv")
-            calls = os.path.join(outdir, f"calls_{a.model}_{enc}_seed{seed}.csv")
-            files[enc] = (rows, done_keys(rows), open_append(rows, FIELDS), open_append(calls, CALL_FIELDS))
+        for enc in sorted({(a.embedder if L.SYSTEMS[n][1] else "none") for n in names}):
+            base = f"rows_{a.model}_{enc}_seed{seed}"
+            here = sharddir if shard else outdir
+            rows = os.path.join(here, f"{base}{stag}.csv")
+            calls = os.path.join(here, f"calls_{a.model}_{enc}_seed{seed}{stag}.csv")
+            existing = [os.path.join(outdir, base + ".csv")] + sorted(glob.glob(os.path.join(sharddir, base + ".shard*.csv")))
+            files[enc] = (rows, done_keys(existing), open_append(rows, FIELDS), open_append(calls, CALL_FIELDS))
         try:
             for ci, case in enumerate(gen_cases(seed, a.per_class, n_ent=8, p_told=0.6, n_inert=a.n_inert)):
                 if a.max_cases and ci >= a.max_cases:
                     break
+                position += 1
+                if shard and position % shard[1] != shard[0]:
+                    continue
                 ents = [case["entity"], (case["entity"] + 1) % case["n_ent"]]      # focal person and one control person
                 for name in names:
                     cls, uses_enc = L.SYSTEMS[name]

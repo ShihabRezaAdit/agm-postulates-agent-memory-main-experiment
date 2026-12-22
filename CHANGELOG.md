@@ -37,3 +37,16 @@ All changes below were made in this repository.
 - `llm/table6.py` (new, replaces the missing `fill_table.py`): the real-model table with the fixed reporting rules.
 - `slurm/trial_qwen3_8b.slurm` (new): timed trial run on ARCC2.
 - `requirements-cpu.txt`, `requirements-gpu.txt`, `.gitignore`, `README.md`, this file.
+
+## 22 December 2026
+- `world.py`, `gen_cases`: the class chosen for the next case is the still-needed class with the largest remaining
+  quota, and ties are now broken by the fixed order of `CLASSES` (direct, indirect, mixed, joint, retract,
+  consistent, redundant) instead of the iteration order of a set of class names. The case set therefore no longer
+  depends on the string-hash seed or the Python version. `PYTHONHASHSEED=0` (`determinism.py`) stays as an extra
+  safeguard. Generated cases differ from those of the earlier code; results from before this change are not reused.
+- `test_case_determinism.py` (new, also run by `run_all.sh`): generates 329 cases under three different hash seeds
+  in child processes and requires identical digests; with the earlier `world.py` it fails, as it should.
+- `.gitattributes` (new): LF line endings for every text file, so that shell and Slurm scripts keep working when the
+  repository is used from Windows.
+- `.gitignore`: local `_backup/` folder excluded.
+- 2026-12-22: slurm/trial_qwen3_8b.slurm loads python/3.11.11 before activating the venv (ARCC2 system python3 is 3.6.8). Change made by the PM.
