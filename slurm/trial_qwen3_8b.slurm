@@ -17,6 +17,8 @@ set -euo pipefail
 cd "${SLURM_SUBMIT_DIR}"
 export HF_HOME="${HF_HOME:-/N/lustre/project/proj-606/rezamb/hf_cache}"
 export PYTHONHASHSEED=0
+# The system python3 on ARCC2 is 3.6.8; the venv was built with this module, which must be loaded first.
+module load python/3.11.11
 source "${VENV:-/N/lustre/project/proj-606/rezamb/venv169}/bin/activate"
 
 echo "job ${SLURM_JOB_ID} on $(hostname) start $(date -u +%FT%TZ)"
