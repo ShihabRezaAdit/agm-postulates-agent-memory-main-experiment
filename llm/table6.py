@@ -14,7 +14,15 @@ Rules implemented (internal plan, reporting rules 1-10):
   layer's seed interval;
 - rows that do not use the encoder (FullContext and both KernelWrite rows, encoder label "none") are joined to
   every encoder block unchanged, so they are identical across encoders;
-- completeness is checked by unique (system, seed, case) keys against the expected case count.
+- completeness is checked by unique (system, seed, case) keys against the expected case count;
+- H6 (decided 22 December 2026, before any real-model test output): equivalence test of the repair. Per model,
+  pooled over input classes, the added answer-level inconsistency of KernelWrite (model decides the writes) over
+  FullContext (paired per case) is tested by two one-sided tests at 0.05, i.e. its 90% case-level paired bootstrap
+  interval is compared with the margin of +/-5 percentage points: inside -> "equivalent within 5 points"; partly
+  outside -> "inconclusive"; entirely outside -> "not removed". Per-class results are descriptive only (no label).
+  Both systems are encoder-free, so the test uses the encoder label "none" once per model. If more than 5% of
+  the answers of these two systems are unparsed, the test is reported as excluded. Output: h6_equivalence.csv
+  and a section of table6.md.
 """
 import argparse, csv, glob, os, random
 from collections import defaultdict
@@ -26,6 +34,20 @@ REFERENCE = "FullContext"
 LABELLED = ["AppendRAG", "Mem0-style"]
 TARGET_CLASSES = ("indirect", "mixed", "joint")
 UNPARSED_LIMIT = 0.05
+H6_SYSTEM = "KernelWrite (model decides the writes)"
+H6_MARGIN = 5.0          # percentage points, fixed before any real-model test output
+H6_LEVEL = 0.90          # two one-sided tests at 0.05
+
+
+def h6_label(lo, hi, margin=H6_MARGIN):
+    """Equivalence label from a 90% interval (percentage points): inside the open margin, entirely outside, or between."""
+    if lo is None or hi is None:
+        return "no interval"
+    if -margin < lo and hi < margin:
+        return f"equivalent within {margin:g} points"
+    if lo >= margin or hi <= -margin:
+        return "not removed"
+    return "inconclusive"
 
 
 def as_flag(x):
@@ -55,8 +77,8 @@ def rate(rs, k):
     return (sum(xs) / len(xs), len(xs)) if xs else (None, 0)
 
 
-def boot(groups, stat, n, rng):
-    """Percentile 95% interval: resample the groups (lists of items) with replacement, apply stat to the pooled items."""
+def boot(groups, stat, n, rng, level=0.95):
+    """Percentile interval (default 95%): resample the groups (lists of items) with replacement, apply stat to the pooled items."""
     keys = list(groups)
     vals = []
     for _ in range(n):
@@ -69,7 +91,8 @@ def boot(groups, stat, n, rng):
     if not vals:
         return (None, None)
     vals.sort()
-    return (vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))])
+    tail = (1 - level) / 2
+    return (vals[int(tail * (len(vals) - 1))], vals[int((1 - tail) * (len(vals) - 1))])
 
 
 def mean(xs):
@@ -174,6 +197,46 @@ def main():
                         rec["fullcontext_as_inconsistent"] = (lo is not None and f is not None and lo <= f <= hi)
                 table.append(rec)
 
+    # H6 equivalence test, after the main table so that the main table's bootstrap draws are unchanged
+    h6rows = []
+    h6rng = random.Random(a.boot_seed)
+    for model, mrows in sorted(by_model.items()):
+        shared = [r for r in mrows if r["embedder"] == "none"]
+        ref = {(r["seed"], r["case"]): r for r in shared if r["system"] == REFERENCE}
+        kw = [r for r in shared if r["system"] == H6_SYSTEM]
+        if not ref or not kw:
+            continue
+        both = kw + list(ref.values())
+        sa, su = sum(r["answers"] for r in both), sum(r["unparsed"] for r in both)
+        unparsed = su / sa if sa else None
+        excluded = unparsed is not None and unparsed > UNPARSED_LIMIT
+        for subset in ["all classes (confirmatory)"] + sorted({r["cls"] for r in kw}):
+            cases, seeds = {}, defaultdict(list)
+            for r in kw:
+                k = (r["seed"], r["case"])
+                if k not in ref or (subset != "all classes (confirmatory)" and r["cls"] != subset):
+                    continue
+                x, y = r["consistency"], ref[k]["consistency"]
+                if x is None or y is None:
+                    continue
+                d = int(x) - int(y)
+                cases[k] = [d]
+                seeds[r["seed"]].append(d)
+            ds = [v[0] for v in cases.values()]
+            c_lo, c_hi = boot(cases, mean, a.resamples, h6rng, level=H6_LEVEL)
+            s_lo, s_hi = boot(seeds, mean, a.resamples, h6rng, level=H6_LEVEL)
+            confirm = subset.startswith("all")
+            lab = ("excluded (above 5% unparsed)" if excluded else h6_label(pct(c_lo), pct(c_hi))) if confirm else "descriptive only"
+            h6rows.append(dict(model=model, subset=subset, cases=len(ds), discordant=sum(1 for d in ds if d),
+                               added_pp=pct(mean(ds)), ci90_case=(pct(c_lo), pct(c_hi)), ci90_seed=(pct(s_lo), pct(s_hi)),
+                               unparsed_pct=pct(unparsed), label=lab))
+    if h6rows:
+        with open(os.path.join(outdir, "h6_equivalence.csv"), "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(h6rows[0]))
+            w.writeheader()
+            for t in h6rows:
+                w.writerow({k: (f"{v[0]:.2f}..{v[1]:.2f}" if isinstance(v, tuple) and None not in v else ("" if isinstance(v, tuple) else v)) for k, v in t.items()})
+
     fields = sorted({k for t in table for k in t}, key=lambda k: (k not in ("model", "encoder", "system", "cases"), k))
     with open(os.path.join(outdir, "table6.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
@@ -195,6 +258,13 @@ def main():
     md.append("Rows marked 'encoder not used' come from one run per model and are identical in every encoder block. "
               f"Intervals: 95% percentile bootstrap, {a.resamples} resamples, bootstrap seed {a.boot_seed}.")
     md.append("Completeness: " + ("all systems complete" if not problems else "; ".join(problems)))
+    if h6rows:
+        md += ["", f"H6, equivalence test of {H6_SYSTEM} against FullContext (added answer-level inconsistency, paired per case; "
+                   f"two one-sided tests at 0.05 = 90% case-level paired bootstrap interval; margin +/-{H6_MARGIN:g} points; "
+                   "per model, pooled over input classes; per-class rows are descriptive only).", "",
+               "| Model | Subset | Cases | Discordant | Added pp | 90% CI (cases) | 90% CI (seeds) | Label |", "|---|---|---|---|---|---|---|---|"]
+        for t in h6rows:
+            md.append(f"| {t['model']} | {t['subset']} | {t['cases']} | {t['discordant']} | {f2(t['added_pp'])} | {ci(t['ci90_case'])} | {ci(t['ci90_seed'])} | {t['label']} |")
     open(os.path.join(outdir, "table6.md"), "w").write("\n".join(md) + "\n")
     print("\n".join(md))
     if problems:

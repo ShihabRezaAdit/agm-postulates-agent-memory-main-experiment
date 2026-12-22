@@ -93,11 +93,19 @@ def gpu_name():
 
 
 def done_keys(paths):
+    """(system, case) keys already written in any of the files. Other processes of a parallel run may be writing to
+    some of these files at this moment, so a file whose header is not complete yet and a last line that is still
+    being written are ignored instead of stopping the run (they belong to other shards in any case)."""
     keys = set()
     for path in paths:
         if os.path.exists(path):
             with open(path, newline="") as fh:
-                keys |= {(r["system"], r["case"]) for r in csv.DictReader(fh)}
+                rd = csv.DictReader(fh)
+                if not rd.fieldnames or "system" not in rd.fieldnames or "case" not in rd.fieldnames:
+                    continue
+                for r in rd:
+                    if r.get("system") and r.get("case") and None not in r.values():
+                        keys.add((r["system"], r["case"]))
     return keys
 
 
@@ -119,6 +127,7 @@ def open_append(path, fields):
     w = csv.DictWriter(fh, fieldnames=fields)
     if new:
         w.writeheader()
+        fh.flush()
     return fh, w
 
 

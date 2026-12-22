@@ -50,3 +50,48 @@ All changes below were made in this repository.
   repository is used from Windows.
 - `.gitignore`: local `_backup/` folder excluded.
 - 2026-12-22: slurm/trial_qwen3_8b.slurm loads python/3.11.11 before activating the venv (ARCC2 system python3 is 3.6.8). Change made by the PM.
+
+## 22 December 2026 (parallel runs and H6)
+- `slurm/common_env.sh` (new), sourced by every job script: takes `HF_TOKEN` from the environment or, when it is
+  unset, from `~/.hf_token` with whitespace removed (never printed); exits if neither exists; sets `HF_HOME`,
+  `PYTHONHASHSEED=0` and `TRITON_DEFAULT_FP_FUSION=1`; loads `python/3.11.11` before activating the venv.
+- `slurm/trial_qwen3_8b.slurm`: default partition `gpu-h200`; `#SBATCH --export=ALL`; environment from
+  `common_env.sh` (the token is no longer required in the submitting shell).
+- `llm/run_llm.py`: option `--shard i/N` keeps the cases whose position in the ordered list of (seed, case index)
+  pairs is i modulo N; shard files go to `<tag>/shards/` with the shard in the file name; the provenance record
+  stores the shard, the rule and `CUDA_VISIBLE_DEVICES`, and its file name carries the shard and process ID. Resume
+  now checks every existing rows file of the same model, encoder label and seed (merged or any shard), so a case
+  is never run twice, even when the number of shards changes. Case generation is unchanged.
+- `llm/merge_shards.py` (new): joins shard files into `rows_<model>_<enc>_seed<seed>.csv` in single-run order;
+  regenerates the expected (system, seed, case) keys and requires expected = observed with no conflicting
+  duplicates, else writes nothing (exit 1); keeps an identical merged file, moves a different one aside.
+- `slurm/launch_parallel.sh` (new): G GPUs x P processes per GPU, one shard each, per-process logs, merge only if
+  every process succeeded.
+- `slurm/main_qwen3_8b_minilm.slurm`, `slurm/main_llama31_8b_minilm.slurm` (new, not yet submitted): test seeds
+  1000-1004, all-MiniLM-L6-v2, five systems, G=4, P=2, time limit 27 h (derivation in the script header).
+- `llm/table6.py`: H6 equivalence test (two one-sided tests at 0.05 = 90% case-level paired bootstrap interval,
+  margin +/-5 points, per model pooled over input classes; labels "equivalent within 5 points", "inconclusive",
+  "not removed"; per-class rows descriptive only; excluded when more than 5% of the two systems' answers are
+  unparsed). Output `h6_equivalence.csv` and a section of `table6.md`. `boot()` takes the interval level. The main
+  table is unchanged (byte-identical `table6.csv` on the earlier mock output).
+- `llm/test_sharding.py`, `llm/test_h6.py` (new): see README.
+
+## 22 December 2026 (job arrays)
+- `slurm/array_qwen3_8b_minilm.slurm`, `slurm/array_llama31_8b_minilm.slurm` (new, not yet submitted) replace the
+  two four-GPU job scripts (moved to the local `_backup/`, never committed): one array task = one H200 with P
+  processes (default 2); TASKS tasks (default 4, array 0-3) cover all TASKS x P shards; task t runs shards
+  t, t+TASKS, ...; each task starts when one H200 is free; time limit 27 h per task (derivation in the script).
+- `slurm/launch_parallel.sh`: `TASKS` and `TASK_INDEX` (default `SLURM_ARRAY_TASK_ID`) select this task's shards;
+  `MERGE` (default 1 for a single job, 0 in an array); per-task timing record before and after the shards.
+- `llm/task_timing.py` (new): measured seconds per call by kind (mean, median, 90th percentile), wall time and
+  calls per wall second for the calls made in one task attempt (resumed attempts counted separately).
+- `llm/run_llm.py`: fixes a race found by the tests: a process that read another shard's file while that shard was
+  writing its header stopped with KeyError (2 of 4 local runs with 6 concurrent processes). The resume check now
+  skips a file with an incomplete header and a line that is still being written; new files flush their header at
+  once. With the fix, 4 of 4 runs and both sharding tests passed. The commit b7a83a7 contains the version without
+  this fix.
+- `llm/test_array.py` (new): array tasks run one after another with the mock model; checks the shards of every
+  task, that a merge before the last task refuses, that an interrupted task resumes with exactly the missing rows,
+  that a finished task writes nothing on resubmission, that the merge equals a single run, and the timing records.
+- The merge of an array is a command run on the login node after every task has finished (README).
+

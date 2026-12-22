@@ -14,8 +14,12 @@ with an exact reasoner or an open language model as backend.
 - `test_logic.py` independent checks against a SAT encoding (PySAT)
 - `compare_summaries.py` field-by-field comparison of two result summaries
 - `paths.py`, `determinism.py` output folders; fixed string-hash seed
-- `llm/llm_backend.py`, `llm/run_llm.py`, `llm/table6.py` real-model runs and their table
-- `slurm/` job scripts for the cluster
+- `llm/llm_backend.py`, `llm/run_llm.py`, `llm/table6.py` real-model runs and their table (with the H6 equivalence test)
+- `llm/merge_shards.py` joins the shards of a parallel run and checks completeness; `llm/test_sharding.py` and
+  `llm/test_h6.py` test sharding and the equivalence test with the mock model or planted data;
+  `llm/test_array.py` tests the job-array logic; `llm/task_timing.py` records measured seconds per call per task
+- `slurm/` job scripts: `common_env.sh` (environment), `launch_parallel.sh` (shards of one job or one array task),
+  `trial_qwen3_8b.slurm`, `array_qwen3_8b_minilm.slurm`, `array_llama31_8b_minilm.slurm`
 
 ## Exact-reasoner suite (CPU)
     python3 -m venv venv169 && source venv169/bin/activate && pip install -r requirements-cpu.txt
@@ -29,6 +33,26 @@ given Python version reproduces the same cases.
     python llm/run_llm.py --model mock --embedder hybrid --seed-start 2000 --seeds 1 --per-class 1 --tag test   # plumbing test
     python llm/table6.py --tag test
 Debug mode (default) runs only on seeds 2000 and above; test mode only on seeds 1000-1004 (1000-1001 for
-Qwen3-14B). The Hugging Face token is read from the `HF_TOKEN` environment variable and never written anywhere.
+Qwen3-14B). The Hugging Face token is read from the `HF_TOKEN` environment variable or, in job scripts, from
+`~/.hf_token` when the variable is unset; it is never printed or written anywhere.
+
+Parallel runs: a job script sets G and P; `slurm/launch_parallel.sh` starts G x P processes, each on a disjoint
+shard of the cases (`--shard i/N`), then `llm/merge_shards.py` joins the shards. Resubmitting a job resumes it.
+    python llm/test_sharding.py          # mock model, seeds 2000-2002: sharded run must equal a single run
+    python llm/test_h6.py                # planted data: one case for each H6 label
+    python llm/test_array.py             # mock model: array tasks, early merge refused, resume, merge = single run
+
+## Job arrays (real-model runs on ARCC2)
+One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks (default 4) cover all
+TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Each task writes a timing record
+(`results_llm/<tag>/timing/*.json`: seconds per call by kind, wall time, calls per wall second) so that tasks with
+different P can be compared.
+    sbatch slurm/array_qwen3_8b_minilm.slurm                       # array 0-3, P=2
+    sbatch --array=2 slurm/array_qwen3_8b_minilm.slurm             # resume one task (same TASKS and P)
+    sacct -X -j <array job ID> --format=JobID,State,Elapsed        # all tasks COMPLETED before the merge
+    module load python/3.11.11 && source /N/lustre/project/proj-606/rezamb/venv169/bin/activate
+    python llm/merge_shards.py --tag main --model qwen3-8b --embedder minilm --seed-start 1000 --seeds 5
+    python llm/table6.py --tag main                                # after both models are merged
+The merge is a command run on the login node (a few seconds, no GPU), not a dependent job.
 
 Changes from the starting code are listed in `CHANGELOG.md`.
