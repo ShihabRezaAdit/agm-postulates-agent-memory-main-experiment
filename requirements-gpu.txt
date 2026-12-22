@@ -1,0 +1,7 @@
+# Real-model runs on the cluster. Lower bounds from the model cards; the exact versions installed are recorded in
+# every provenance record and frozen into requirements-gpu.lock.txt after the first install (pip freeze).
+numpy
+torch
+transformers>=4.51.0
+accelerate
+sentence-transformers

@@ -1,0 +1,191 @@
+"""Real-model runs: basic postulates with an open language model as write decider and reader.
+
+Usage (debugging, the default mode, seeds 2000 and above only):
+    python llm/run_llm.py --model mock --embedder minilm --seed-start 2000 --seeds 1 --per-class 1 --tag test
+Test runs (seeds 1000-1004; Qwen3-14B uses seeds 1000-1001):
+    python llm/run_llm.py --mode test --model qwen3-8b --embedder minilm --seed-start 1000 --seeds 5 --tag main
+
+One result file per (model, encoder label, seed) shard: <out>/<tag>/rows_<model>_<enc>_seed<seed>.csv, with a
+per-call timing file calls_<...>.csv next to it. Systems that do not use the encoder (FullContext and both
+KernelWrite rows) are written under the encoder label "none" and are therefore run once per model and reused for
+every encoder. Existing rows are never overwritten: a rerun skips every (system, case) already written (resume).
+Every invocation writes a provenance record provenance_<model>_<enc>_<start time>.json.
+"""
+import argparse, csv, datetime, hashlib, json, os, platform, socket, subprocess, sys, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+import determinism  # noqa: F401  (fixes PYTHONHASHSEED so that generated cases are identical across processes)
+from world import gen_cases
+from retrieval import make_emb, clear_cache
+import postulates as P
+import llm_backend as L
+
+TEST_SEEDS = set(range(1000, 1005))
+FIELDS = ["model", "embedder", "system", "seed", "case", "cls", "success", "consistency", "inclusion", "vacuity",
+          "relevance", "answers", "unparsed", "decisions", "bad_json", "llm_calls", "llm_seconds"]
+CALL_FIELDS = ["model", "embedder", "system", "seed", "case", "kind", "seconds", "prompt_tokens", "new_tokens"]
+
+
+class STEmb:
+    """Sentence-transformers encoder with the interface of retrieval.py, at a pinned revision."""
+    def __init__(self, key):
+        from sentence_transformers import SentenceTransformer
+        name, rev = L.EMBEDDERS[key]
+        self.name, self.cache = key, {}
+        self.m = SentenceTransformer(name, revision=rev)
+
+    def embed(self, s):
+        if s not in self.cache:
+            self.cache[s] = self.m.encode(s, normalize_embeddings=True)
+        return self.cache[s]
+
+    @staticmethod
+    def sim(q, d):
+        return float(q @ d)
+
+
+def check_seeds(mode, model, seeds):
+    if mode == "debug":
+        bad = sorted(set(seeds) & TEST_SEEDS) or sorted(s for s in seeds if s < 2000)
+        if bad:
+            sys.exit(f"refused: debug mode runs only on seeds 2000 and above (got {bad}); test seeds 1000-1004 stay untouched")
+    else:
+        allowed = {1000, 1001} if model == "qwen3-14b" else TEST_SEEDS
+        if not set(seeds) <= allowed:
+            sys.exit(f"refused: test mode for {model} allows seeds {sorted(allowed)} only (got {sorted(seeds)})")
+
+
+def versions():
+    out = {"python": platform.python_version()}
+    for m in ("numpy", "torch", "transformers", "sentence_transformers", "accelerate"):
+        try:
+            out[m] = __import__(m).__version__
+        except Exception:
+            out[m] = None
+    return out
+
+
+def git_commit():
+    try:
+        return subprocess.check_output(["git", "-C", HERE, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL).decode().strip()
+    except Exception:
+        return None
+
+
+def file_hash(p):
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+
+def gpu_name():
+    try:
+        import torch
+        return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+    except Exception:
+        return None
+
+
+def done_keys(path):
+    if not os.path.exists(path):
+        return set()
+    with open(path, newline="") as fh:
+        return {(r["system"], r["case"]) for r in csv.DictReader(fh)}
+
+
+def open_append(path, fields):
+    new = not os.path.exists(path)
+    fh = open(path, "a", newline="")
+    w = csv.DictWriter(fh, fieldnames=fields)
+    if new:
+        w.writeheader()
+    return fh, w
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="mock", choices=["mock"] + list(L.MODELS))
+    ap.add_argument("--embedder", default="minilm", help="minilm, bge-small, or a retrieval.py name (tfidf, hybrid, ...)")
+    ap.add_argument("--systems", default="all", help="comma-separated names from llm_backend.SYSTEMS, or all")
+    ap.add_argument("--mode", default="debug", choices=["debug", "test"])
+    ap.add_argument("--seed-start", type=int, default=2000)
+    ap.add_argument("--seeds", type=int, default=1, help="number of consecutive seeds from --seed-start")
+    ap.add_argument("--per-class", type=int, default=6)
+    ap.add_argument("--max-cases", type=int, default=0, help="stop after this many cases per seed (trial runs); 0 = all")
+    ap.add_argument("--n-inert", type=int, default=20)
+    ap.add_argument("--tag", required=True, help="output tag, for example trial or main")
+    ap.add_argument("--out", default=os.path.join(HERE, "..", "results_llm"))
+    a = ap.parse_args()
+
+    seeds = list(range(a.seed_start, a.seed_start + a.seeds))
+    check_seeds(a.mode, a.model, seeds)
+    names = list(L.SYSTEMS) if a.systems == "all" else [s.strip() for s in a.systems.split(",")]
+    for n in names:
+        if n not in L.SYSTEMS:
+            sys.exit(f"unknown system {n!r}; choose from {list(L.SYSTEMS)}")
+
+    outdir = os.path.abspath(os.path.join(a.out, a.tag))
+    os.makedirs(outdir, exist_ok=True)
+    started = datetime.datetime.now(datetime.timezone.utc)
+    llm = L.MockModel() if a.model == "mock" else L.HFModel(a.model)
+    emb = STEmb(a.embedder) if a.embedder in L.EMBEDDERS else make_emb(a.embedder)
+
+    prov = dict(tag=a.tag, mode=a.mode, model_key=a.model, model_id=llm.name, model_revision=llm.revision,
+                encoder_key=a.embedder, encoder_id=L.EMBEDDERS.get(a.embedder, (a.embedder, None))[0],
+                encoder_revision=L.EMBEDDERS.get(a.embedder, (None, None))[1], systems=names, seeds=seeds,
+                per_class=a.per_class, max_cases=a.max_cases, n_inert=a.n_inert, n_ent=8, p_told=0.6,
+                python_hash_seed=os.environ.get("PYTHONHASHSEED"), versions=versions(), git_commit=git_commit(),
+                prompt_sha256=L.prompt_hash(), code_sha256={f: file_hash(os.path.join(HERE, f)) for f in ("llm_backend.py", "run_llm.py")},
+                host=socket.gethostname(), slurm_job_id=os.environ.get("SLURM_JOB_ID"), gpu=gpu_name(),
+                start_utc=started.isoformat(), argv=sys.argv)
+    prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}.json")
+    json.dump(prov, open(prov_path, "w"), indent=1)
+
+    written = skipped = 0
+    for seed in seeds:
+        files = {}
+        for enc in {(a.embedder if L.SYSTEMS[n][1] else "none") for n in names}:
+            rows = os.path.join(outdir, f"rows_{a.model}_{enc}_seed{seed}.csv")
+            calls = os.path.join(outdir, f"calls_{a.model}_{enc}_seed{seed}.csv")
+            files[enc] = (rows, done_keys(rows), open_append(rows, FIELDS), open_append(calls, CALL_FIELDS))
+        try:
+            for ci, case in enumerate(gen_cases(seed, a.per_class, n_ent=8, p_told=0.6, n_inert=a.n_inert)):
+                if a.max_cases and ci >= a.max_cases:
+                    break
+                ents = [case["entity"], (case["entity"] + 1) % case["n_ent"]]      # focal person and one control person
+                for name in names:
+                    cls, uses_enc = L.SYSTEMS[name]
+                    enc = a.embedder if uses_enc else "none"
+                    rows_path, done, (rfh, rw), (cfh, cw) = files[enc]
+                    if (name, str(case["id"])) in done:
+                        skipped += 1
+                        continue
+                    clear_cache()
+                    s = cls(emb, case["n_ent"]); s.llm = llm; s.name = name
+                    llm.context = dict(model=a.model, embedder=enc, system=name, seed=seed, case=case["id"])
+                    c0 = llm.calls
+                    for m in case["hist"]:
+                        s.write(m)
+                    pr = [l[:3] for l in case["phi"].lits]
+                    K0 = s.readout_llm(ents, pr)
+                    s.write(case["msg_phi"])
+                    K1 = s.readout_llm(ents, pr)
+                    r = P.check_basic(K0, K1, case["phi"])
+                    recs = llm.pop()
+                    for rec in recs:
+                        cw.writerow(rec)
+                    rw.writerow(dict(model=a.model, embedder=enc, system=name, seed=seed, case=case["id"], cls=case["cls"],
+                                     success=r["success"], consistency=r["consistency"], inclusion=r["inclusion"],
+                                     vacuity=r["vacuity"], relevance=r["relevance"], answers=s.answers, unparsed=s.unparsed,
+                                     decisions=getattr(s, "decisions", 0), bad_json=getattr(s, "bad_json", 0),
+                                     llm_calls=llm.calls - c0, llm_seconds=round(sum(x["seconds"] for x in recs), 4)))
+                    rfh.flush(); cfh.flush()
+                    written += 1
+        finally:
+            for (_, _, (rfh, _), (cfh, _)) in files.values():
+                rfh.close(); cfh.close()
+    prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), rows_written=written, rows_skipped_existing=skipped)
+    json.dump(prov, open(prov_path, "w"), indent=1)
+    print(f"rows written {written}, skipped (already present) {skipped}; output {outdir}")
+
+
+if __name__ == "__main__":
+    main()

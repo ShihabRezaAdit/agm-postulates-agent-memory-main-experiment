@@ -1,0 +1,31 @@
+# results and logs (never committed; results move by scp only)
+results/
+results_repro/
+results_llm/
+logs/
+*.log
+*.csv
+*.json
+!requirements*.txt
+# caches and environments
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+venv*/
+.venv/
+hf_cache/
+.cache/
+# model files and weights
+*.safetensors
+*.bin
+*.pt
+*.gguf
+# secrets
+.env
+*.env
+*token*
+.netrc
+# paper and planning material never belongs in this repository
+dev/
+*.tex
+*.pdf
