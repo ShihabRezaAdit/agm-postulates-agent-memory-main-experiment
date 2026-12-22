@@ -145,8 +145,13 @@ def main():
     ap.add_argument("--tag", required=True, help="output tag, for example trial or main")
     ap.add_argument("--out", default=os.path.join(HERE, "..", "results_llm"))
     ap.add_argument("--shard", default=None, help="i/N: run only shard i of N (disjoint by seed and case index)")
+    ap.add_argument("--save-raw", action="store_true",
+                    help="diagnosis: write every call's prompt, raw output and parse result to <out>/<tag>/raw/*.jsonl "
+                         "(debug mode only; never part of the result rows)")
     a = ap.parse_args()
     shard = parse_shard(a.shard)
+    if a.save_raw and a.mode != "debug":
+        sys.exit("refused: --save-raw is for diagnosis on debugging seeds (debug mode) only")
 
     seeds = list(range(a.seed_start, a.seed_start + a.seeds))
     check_seeds(a.mode, a.model, seeds)
@@ -174,9 +179,16 @@ def main():
                 host=socket.gethostname(), slurm_job_id=os.environ.get("SLURM_JOB_ID"), gpu=gpu_name(),
                 start_utc=started.isoformat(), argv=sys.argv,
                 shard=None if not shard else dict(index=shard[0], count=shard[1], rule="position of (seed, case index) modulo count"),
-                cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"))
+                cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
+                chat_template_check=getattr(llm, "template_check", None), raw_output_file=None)
     prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
                                      f"{stag.replace('.', '_')}_pid{os.getpid()}.json")
+    if a.save_raw:
+        rawdir = os.path.join(outdir, "raw")
+        os.makedirs(rawdir, exist_ok=True)
+        raw_path = os.path.join(rawdir, f"raw_{a.model}_{a.embedder}_seeds{seeds[0]}-{seeds[-1]}{stag}_pid{os.getpid()}.jsonl")
+        llm.raw_fh = open(raw_path, "a", encoding="utf-8")
+        prov["raw_output_file"] = raw_path
     json.dump(prov, open(prov_path, "w"), indent=1)
 
     written = skipped = 0
@@ -229,6 +241,9 @@ def main():
         finally:
             for (_, _, (rfh, _), (cfh, _)) in files.values():
                 rfh.close(); cfh.close()
+    if llm.raw_fh is not None:
+        llm.flush_raw()
+        llm.raw_fh.close()
     prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), rows_written=written, rows_skipped_existing=skipped)
     json.dump(prov, open(prov_path, "w"), indent=1)
     print(f"rows written {written}, skipped (already present) {skipped}; output {outdir}")

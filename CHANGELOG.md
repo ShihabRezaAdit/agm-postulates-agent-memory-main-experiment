@@ -95,3 +95,22 @@ All changes below were made in this repository.
   that a finished task writes nothing on resubmission, that the merge equals a single run, and the timing records.
 - The merge of an array is a command run on the login node after every task has finished (README).
 
+## 22 December 2026 (diagnosis of unparsed answers; prompts and parsers unchanged)
+The H200 trial (job 4332281, debugging seed 2000) had unparsed answers far above 5% in every system. Nothing in the
+prompts or parsers is changed until the raw outputs have been read; the changes below only record outputs.
+- `llm/llm_backend.py`: optional raw-output record (`CallLog.raw_fh`): one JSON line per call with prompt ID
+  (first 16 hex digits of its SHA-256), prompt, call kind, raw generated text with special tokens, text after removing
+  thinking blocks, token counts, whether the token limit was reached, and the parser's result or error. The parsers
+  report their result through `parsed()`, which only records it; their return values are unchanged.
+  `check_chat_template()`: what the chat template renders with the configured arguments and with thinking on, off
+  and unset; whether the thinking tags are special tokens; what decoding with skip_special_tokens does to a thinking
+  block; `sanitize_control_tokens`; whether the rendered text tokenizes to the template's own ids. Stored in every
+  provenance record of a real model.
+- `llm/run_llm.py`: `--save-raw` (debug mode only) writes `<tag>/raw/raw_<model>_<enc>_seeds<a>-<b>[shard]_pid<pid>.jsonl`;
+  result rows are identical with and without it (checked with the mock model).
+- `llm/raw_summary.py` (new): parse rates per system and call kind, failure types with examples; reads only.
+- `llm/check_chat_template.py` (new): the template check from the tokenizer alone (no GPU).
+- `slurm/diag_raw_qwen3_8b.slurm` (new): Qwen3-8B, debugging seed 2001, first 2 cases, five systems, raw outputs,
+  two processes on one H200, 50-minute limit.
+- `slurm/trial_qwen3_8b.slurm`: output tag from `TAG` (default `trial`), so that the trial can be rerun under a new tag.
+

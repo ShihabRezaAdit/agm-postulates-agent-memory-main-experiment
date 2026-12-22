@@ -69,17 +69,81 @@ Return JSON: {{"memory": [{{"id": "<existing id or new>", "text": "<text>", "eve
 
 
 class CallLog:
-    """Per-call timing shared by the model wrappers: kind is decision, question or probe."""
+    """Per-call timing shared by the model wrappers: kind is decision, question or probe.
+
+    Raw-output logging (diagnosis only, debugging seeds): when raw_fh is an open text file, every call writes one
+    JSON line with the prompt ID (first 16 hex digits of its SHA-256), the prompt, the call kind, the raw generated
+    text (special tokens kept), the text after removing thinking blocks, the token counts, whether the token limit
+    was reached, and the parser's result: the parsed value, or a parse error. The parsers report their result
+    through parsed(); this only records it and never changes what they return. Raw outputs never enter the
+    result rows."""
+    raw_fh = None
+
     def __init__(self):
-        self.calls, self.records, self.context = 0, [], {}
+        self.calls, self.records, self.context, self._pending = 0, [], {}, None
 
     def log(self, kind, seconds, n_in, n_out):
         self.calls += 1
         self.records.append(dict(self.context, kind=kind, seconds=round(seconds, 6), prompt_tokens=n_in, new_tokens=n_out))
 
+    def stash_raw(self, prompt, kind, raw, text, n_new, max_new):
+        if self.raw_fh is None:
+            return
+        self.flush_raw()
+        import hashlib
+        self._pending = dict(self.context, call=self.calls, kind=kind, prompt_id=hashlib.sha256(prompt.encode()).hexdigest()[:16],
+                             prompt=prompt, raw=raw, text=text, new_tokens=n_new, max_new_tokens=max_new,
+                             hit_token_limit=n_new >= max_new, parsed=None, parse_error=None)
+
+    def parsed(self, value=None, error=None):
+        """Called by the parsers with what they made of the last output (recording only)."""
+        if self._pending is not None:
+            self._pending.update(parsed=value, parse_error=error)
+            self.flush_raw()
+
+    def flush_raw(self):
+        if self._pending is not None and self.raw_fh is not None:
+            self.raw_fh.write(json.dumps(self._pending, ensure_ascii=False) + "\n")
+            self.raw_fh.flush()
+        self._pending = None
+
     def pop(self):
+        self.flush_raw()
         r, self.records = self.records, []
         return r
+
+
+def check_chat_template(tok, template_kw):
+    """What the chat template renders for a tiny prompt, with the configured keyword arguments and with
+    thinking switched on and off explicitly; whether the thinking tags are special tokens (special tokens
+    are removed by skip_special_tokens, so their text would remain without its tags)."""
+    msg = [{"role": "user", "content": "Say OK."}]
+    out = {"template_kwargs": dict(template_kw)}
+    for label, kw in (("configured", template_kw), ("enable_thinking_false", {"enable_thinking": False}),
+                      ("enable_thinking_true", {"enable_thinking": True}), ("no_kwargs", {})):
+        try:
+            out["tail_" + label] = tok.apply_chat_template(msg, tokenize=False, add_generation_prompt=True, **kw)[-60:]
+        except Exception as ex:
+            out["tail_" + label] = f"error: {ex}"
+    out["thinking_switch_changes_prompt"] = out["tail_enable_thinking_false"] != out["tail_enable_thinking_true"]
+    out["configured_prompt_has_empty_think_block"] = "<think>\n\n</think>" in out["tail_configured"]
+    special = set(getattr(tok, "all_special_tokens", []))
+    flags = {t.content: bool(getattr(t, "special", False)) for t in getattr(tok, "added_tokens_decoder", {}).values()}
+    out["think_tags_are_special_tokens"] = {t: flags.get(t, t in special) for t in ("<think>", "</think>")}
+    try:
+        ids = tok("<think>x</think>y", add_special_tokens=False)["input_ids"]
+        out["decode_of_think_block_with_skip_special_tokens"] = tok.decode(ids, skip_special_tokens=True)
+    except Exception as ex:
+        out["decode_of_think_block_with_skip_special_tokens"] = f"error: {ex}"
+    out["sanitize_control_tokens"] = getattr(tok, "sanitize_control_tokens", None)
+    try:
+        text = tok.apply_chat_template(msg, tokenize=False, add_generation_prompt=True, **template_kw)
+        ids_ours = tok(text, add_special_tokens=False)["input_ids"]
+        ids_tpl = tok.apply_chat_template(msg, tokenize=True, add_generation_prompt=True, return_dict=True, **template_kw)["input_ids"]
+        out["same_ids_as_tokenized_template"] = list(ids_ours) == list(ids_tpl)
+    except Exception as ex:
+        out["same_ids_as_tokenized_template"] = f"error: {ex}"
+    return out
 
 
 class HFModel(CallLog):
@@ -95,6 +159,7 @@ class HFModel(CallLog):
         except TypeError:   # older transformers use torch_dtype
             self.model = AutoModelForCausalLM.from_pretrained(self.name, revision=self.revision, torch_dtype=torch.float16, device_map="auto")
         self.model.eval()
+        self.template_check = check_chat_template(self.tok, self.template_kw)
 
     def __call__(self, prompt, max_new_tokens=256, kind="decision"):
         import torch
@@ -114,7 +179,10 @@ class HFModel(CallLog):
         n_in = enc["input_ids"].shape[1]
         gen = out[0, n_in:]
         self.log(kind, dt, int(n_in), int(gen.shape[0]))
-        return _THINK.sub("", self.tok.decode(gen, skip_special_tokens=True)).strip()
+        text = _THINK.sub("", self.tok.decode(gen, skip_special_tokens=True)).strip()
+        if self.raw_fh is not None:
+            self.stash_raw(prompt, kind, self.tok.decode(gen, skip_special_tokens=False), text, int(gen.shape[0]), max_new_tokens)
+        return text
 
 
 class MockModel(CallLog):
@@ -125,6 +193,7 @@ class MockModel(CallLog):
         t0 = time.perf_counter()
         out = self._answer(prompt)
         self.log(kind, time.perf_counter() - t0, len(prompt.split()), len(out.split()))
+        self.stash_raw(prompt, kind, out, out, len(out.split()), max_new_tokens)
         return out
 
     def _answer(self, prompt):
@@ -181,9 +250,13 @@ class LLMReaderMixin:
         out = self.llm(READ_PROMPT.format(mem=mem or "(none)", q=q, opts=opts), max_new_tokens=12, kind="question").strip().lower()
         for v in sorted(ATTRS[a], key=lambda v: -len(surf(v))):
             if surf(v).lower() in out:
+                self.llm.parsed(surf(v))
                 return v
         if "unknown" not in out:
             self.unparsed += 1
+            self.llm.parsed(None, "no allowed option found")
+        else:
+            self.llm.parsed("unknown")
         return None
 
     def probe(self, e, a, v):
@@ -196,11 +269,16 @@ class LLMReaderMixin:
         self.answers += 1
         out = self.llm(READ_PROMPT.format(mem=mem or "(none)", q=q, opts="yes, no, unknown"), max_new_tokens=6, kind="probe").strip().lower()
         if out.startswith("yes"):
+            self.llm.parsed("yes")
             return lit_mask(a, v)
         if out.startswith("no"):
+            self.llm.parsed("no")
             return lit_mask(a, v, True)
         if "unknown" not in out:
             self.unparsed += 1
+            self.llm.parsed(None, "does not start with yes or no and has no unknown")
+        else:
+            self.llm.parsed("unknown")
         return VALID
 
     def readout_llm(self, entities, probes=()):
@@ -251,11 +329,17 @@ class LLMMem0(LLMReaderMixin, Mem0AUD):
         old = "\n".join(f"{i}: {n.text}" for i, n in enumerate(w)) or "(none)"
         self.decisions += 1
         out = self.llm(UPDATE_PROMPT.format(old=old, new="\n".join("- " + t for t in texts)), kind="decision")
+        err = None
         try:
             ev = json.loads(re.search(r"\{.*\}", out, re.S).group(0))["memory"]
-        except Exception:
+        except Exception as ex:
             self.bad_json += 1
+            err = f"{type(ex).__name__}: {str(ex)[:200]}"
             ev = [{"id": "new", "text": t, "event": "ADD"} for t in texts]
+        if err is None:
+            self.llm.parsed(json.dumps([[str(r.get("id", "")), str(r.get("event", ""))] if isinstance(r, dict) else ["not an object", str(r)[:40]] for r in ev]))
+        else:
+            self.llm.parsed(None, err)
         for k, r in enumerate(ev):
             event, text = str(r.get("event", "NONE")).upper(), str(r.get("text", ""))
             idx = str(r.get("id", ""))

@@ -42,6 +42,11 @@ shard of the cases (`--shard i/N`), then `llm/merge_shards.py` joins the shards.
     python llm/test_h6.py                # planted data: one case for each H6 label
     python llm/test_array.py             # mock model: array tasks, early merge refused, resume, merge = single run
 
+Diagnosis of parse failures (debugging seeds only): `--save-raw` writes every call's prompt, raw output and parse
+result to `results_llm/<tag>/raw/`; `python llm/raw_summary.py --tag <tag>` prints parse rates and failure types;
+`python llm/check_chat_template.py --model qwen3-8b` checks the chat template (thinking off) from the tokenizer alone;
+`sbatch slurm/diag_raw_qwen3_8b.slurm` runs two debugging cases on one H200 with raw outputs.
+
 ## Job arrays (real-model runs on ARCC2)
 One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks (default 4) cover all
 TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Each task writes a timing record
