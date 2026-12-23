@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from logic import Formula, ATTRS, ATTR_LIST, greedy_accept, lit_mask, VALID, kernels
 from world import NAMES, POS, NEG, QUERY, surf
 from systems import Mem0AUD, FullContext, AppendRAG, KernelWrite, Note, INERT_F
+import mem0_released as R
 
 # key -> (Hugging Face ID, pinned revision, chat-template keyword arguments, tier)
 MODELS = {
@@ -305,6 +306,8 @@ class MockModel(CallLog):
                             if b.get(e) & ~lit_mask(a, v) & VALID == 0:
                                 return surf(v)
             return "unknown"
+        if "smart memory manager" in prompt:
+            return self._answer_released(prompt)
         old = re.search(r"\(id: text\):\n(.*)\nNew facts:\n(.*)\nFor every", prompt, re.S)
         olds = [(l.split(": ", 1)[0], l.split(": ", 1)[1]) for l in old.group(1).splitlines() if ": " in l]
         news = [l[2:] for l in old.group(2).splitlines() if l.startswith("- ")]
@@ -321,6 +324,28 @@ class MockModel(CallLog):
             if not any(g is not None and f is not None and g.key() == f.key() for g in fs):
                 ev.append({"id": "new", "text": t, "event": "ADD"})
         return json.dumps({"memory": ev})
+
+
+def _mock_released(prompt):
+    """Mock reply to mem0ai's released update message: the retrieved memories and the new facts are read from the
+    message, kernels decided by the exact reasoner; DELETE for the oldest memory of every kernel, NONE for the
+    others, ADD for every new fact not stored yet, in the released JSON format."""
+    import ast
+    blocks = re.findall(r"```\s*\n?(.*?)\n?\s*```", prompt, re.S)
+    old = [] if "Current memory is empty" in prompt else ast.literal_eval(blocks[0].strip())
+    new = ast.literal_eval(blocks[-1].strip())
+    fs = [parse_text(o["text"]) for o in old]
+    nf = [parse_text(t) for t in new]
+    ks = kernels([f if f is not None else Formula({}) for f in fs], Formula.conj([f for f in nf if f is not None]))
+    dead = {min(k) for k in ks if k}
+    ev = [{"id": o["id"], "text": o["text"], "event": "DELETE" if i in dead else "NONE"} for i, o in enumerate(old)]
+    for j, (t, f) in enumerate(zip(new, nf)):
+        if not any(g is not None and f is not None and g.key() == f.key() for g in fs):
+            ev.append({"id": str(len(old) + j), "text": t, "event": "ADD"})
+    return json.dumps({"memory": ev})
+
+
+MockModel._answer_released = staticmethod(_mock_released)
 
 
 class LLMReaderMixin:
@@ -410,16 +435,52 @@ class LLMKernel(LLMReaderMixin, KernelWrite):
 
 
 class LLMMem0(LLMReaderMixin, Mem0AUD):
-    """Mem0-style control flow with the decision made by the model."""
+    """Mem0-style control flow with the decision made by the model. Since 23 December 2026 (decided on debugging
+    seeds, before any test output) the decision uses mem0ai 1.0.0's released update message verbatim
+    (mem0_released.get_update_memory_messages with DEFAULT_UPDATE_MEMORY_PROMPT; retrieved memories numbered 0, 1,
+    ... as in the package; new facts = the generator's facts, a stated design control in place of the package's
+    model-based fact extraction), the package's reply limit (2,000 tokens; greedy decoding = temperature 0), no
+    background rules, and the package's way of reading the reply (mem0_released.parse_update_reply: a reply that is
+    not valid JSON changes nothing and is counted as malformed)."""
     bad_json = 0
     decisions = 0
-    update_prompt = UPDATE_PROMPT     # released Mem0 prompt, unchanged
-    decision_tokens = 512             # reply limit raised from 256 on 22 December 2026 (debugging seeds, before any test output)
+    released_update = True
+    update_prompt = UPDATE_PROMPT     # the project's earlier prompt; used only by KernelWrite's path (its own prompt)
+    decision_tokens = 2000            # mem0ai 1.0.0 default max_tokens
 
     def notes_for(self, q, e):
         return self._search(q, self.k_read)
 
     def write(self, msg):
+        if self.released_update:
+            return self._write_released(msg)
+        return self._write_project(msg)
+
+    def _write_released(self, msg):
+        self.writes += 1
+        texts = [t for t, _ in msg.facts] or [msg.text]
+        w = self.window(texts)
+        self.shown += len(w)
+        old = [{"id": str(i), "text": n.text} for i, n in enumerate(w)]
+        self.decisions += 1
+        out = self.llm(R.get_update_memory_messages(old, texts), max_new_tokens=self.decision_tokens, kind="decision")
+        events, malformed, err = R.parse_update_reply(out, len(w))
+        if malformed:
+            self.bad_json += 1
+            self.llm.parsed(None, err)
+        else:
+            self.llm.parsed(json.dumps([[str(i) if i is not None else "new", e] for e, _, i in events]))
+        for k, (event, text, i) in enumerate(events):
+            f = parse_text(text)
+            now = msg.t + 1e-3 * k
+            if event == "ADD":
+                self._new(text, f if f is not None else INERT_F, now, msg.entity)
+            elif event == "UPDATE" and w[i] in self.notes:
+                w[i].text, w[i].f, w[i].t = text, (f if f is not None else INERT_F), now
+            elif event == "DELETE" and w[i] in self.notes:
+                self.notes.remove(w[i])
+
+    def _write_project(self, msg):
         self.writes += 1
         texts = [t for t, _ in msg.facts] or [msg.text]
         w = self.window(texts)
@@ -457,7 +518,9 @@ class LLMKernelModel(LLMMem0):
     """KernelWrite (model decides the writes): the write window is every stored note about the person of the
     message (exact entity index, as KernelWrite), the decision is made by the model with the Mem0-style prompt
     and parser (as LLMMem0), and questions are answered from the same entity index. Its prompt asks only for the
-    memories that change (KERNEL_UPDATE_PROMPT); reply limit 256 tokens."""
+    memories that change (KERNEL_UPDATE_PROMPT); reply limit 256 tokens; unchanged on 23 December 2026 (it keeps the
+    project's prompt format and parser, not the released mem0ai message)."""
+    released_update = False
     update_prompt = KERNEL_UPDATE_PROMPT
     decision_tokens = 256
 
@@ -484,4 +547,5 @@ SYSTEMS = {
 
 def prompt_hash():
     import hashlib
-    return hashlib.sha256("\n----\n".join([READ_PROMPT, UPDATE_PROMPT, KERNEL_UPDATE_PROMPT, GEN_SUFFIX]).encode()).hexdigest()
+    return hashlib.sha256("\n----\n".join([READ_PROMPT, UPDATE_PROMPT, KERNEL_UPDATE_PROMPT, GEN_SUFFIX,
+                                            R.DEFAULT_UPDATE_MEMORY_PROMPT]).encode()).hexdigest()

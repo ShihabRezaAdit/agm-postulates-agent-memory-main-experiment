@@ -73,7 +73,8 @@ Changes from the starting code are listed in `CHANGELOG.md`.
     sbatch slurm/pkgcheck_mem0_debug_qwen3_8b.slurm                     # Qwen3-8B, debugging seed 2003, 2 cases
     sbatch slurm/pkgcheck_mem0_test_qwen3_8b.slurm                      # Qwen3-8B, test subset, array of 4 tasks
     python llm/package_check_summary.py --tag <tag> --expected-cases <n>
-Needs `pip install -r requirements-package-check.txt` (mem0ai 1.0.0). Runs offline (telemetry off, Hugging Face
+Both sides send mem0ai's released update message (`llm/mem0_released.py`); the summary also reports agreement on
+messages where the package's extracted facts match the facts given to the re-implementation. Needs `pip install -r requirements-package-check.txt` (mem0ai 1.0.0). Runs offline (telemetry off, Hugging Face
 offline, network guard). Output folders need file deletion (SQLite journals of the package's stores).
 
 ## Naturalness check of generated messages

@@ -79,6 +79,11 @@ print(t.MEM0_TELEMETRY, t.client_telemetry.posthog.disabled, ','.join(blocked), 
     check(prov["network_attempts_blocked"] == 0 and prov["mem0ai_version"] == "1.0.0", "mem0ai 1.0.0; no outside connection attempted")
     print(f"    mock agreement: {summ['agreeing']}/{summ['messages']} = {100 * summ['agreement']:.1f}%; types: {summ['disagreement_types']}")
     check(summ["name_in_paper"] == ("Mem0" if summ["agreement"] >= 0.9 else "Mem0-style"), "naming rule applied")
+    check(summ["facts_match_messages"] == summ["messages"] and summ["agreement_when_facts_match"] == summ["agreement"]
+          and summ["malformed_replies"] == {"reimplementation": 0, "package": 0},
+          f"package's extracted facts logged and compared (match in {summ['facts_match_messages']} of {summ['messages']} on the mock); no malformed replies")
+    ev = [json.loads(l) for p in glob.glob(os.path.join(a.out, t1, "events_*.jsonl")) for l in open(p)]
+    check(all("package_facts" in r and "ours_malformed" in r for r in ev if "message" in r), "every message record carries the package's facts and malformed counts")
 
     t2 = f"pkgtest_{stamp}_planted"
     r = run(base + ["--cases", "1", "--flip-every", "7", "--tag", t2])
@@ -87,6 +92,12 @@ print(t.MEM0_TELEMETRY, t.client_telemetry.posthog.disabled, ','.join(blocked), 
     check(s2["agreeing"] < s2["messages"] and any("ADD only in the re-implementation" in k for k in s2["disagreement_types"]),
           f"planted disagreement found: {s2['agreeing']}/{s2['messages']}, types {s2['disagreement_types']}")
 
+    t4 = f"pkgtest_{stamp}_malformed"
+    run(base + ["--cases", "1", "--max-messages", "60", "--malformed-every", "5", "--tag", t4])
+    run(["llm/package_check_summary.py", "--tag", t4, "--out", a.out])
+    s4 = json.load(open(os.path.join(a.out, t4, "summary.json")))
+    check(s4["malformed_replies"]["package"] == 12 and s4["malformed_replies"]["reimplementation"] == 0 and s4["agreeing"] < s4["messages"],
+          f"planted malformed package replies counted per side: {s4['malformed_replies']}, agreement {s4['agreeing']}/{s4['messages']}")
     r = run(base + ["--cases", "2", "--tag", t1])
     check(r.returncode == 0 and r.stdout.count("already complete, skipped") == 2, "resubmission skips the two complete cases")
     t3 = f"pkgtest_{stamp}_shards"

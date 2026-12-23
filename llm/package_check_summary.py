@@ -4,7 +4,9 @@
 
 Agreement = share of messages for which the re-implementation and the package produce the same multiset of write
 events (ADD, UPDATE, DELETE; each named by the message that created the memory it touches); NONE = no event.
-Also: the same share for the test inputs alone, event counts per type on each side, and each disagreement
+Also: the same share for the test inputs alone and for the messages where the package's extracted facts match the
+facts given to the re-implementation (write step alone; the naming rule uses the main rate), malformed replies per
+side, event counts per type on each side, and each disagreement
 classified by the event types that occur on one side only. Only complete cases are counted; a case that is not
 complete, or a missing expected case, is reported. Writes summary.json and summary.md into the tag folder; the
 naming rule of the internal plan (real name at 90% agreement or more) is applied and printed.
@@ -37,6 +39,8 @@ def main():
         raise SystemExit(f"no complete case in {d}")
     agree = sum(r["agree"] for r in msgs)
     inputs = [r for r in msgs if r["is_input"]]
+    fm = [r for r in msgs if r.get("facts_match")]
+    mal = {side: sum(r.get(side + "_malformed", 0) for r in msgs) for side in ("ours", "package")}
     count = {side: collections.Counter(e[0] for r in msgs for e in r[side]) for side in ("ours", "package")}
     types, sample = collections.Counter(), []
     for r in msgs:
@@ -53,6 +57,9 @@ def main():
     s = dict(tag=a.tag, complete_cases=len(complete), incomplete_cases=[list(k) for k in incomplete],
              expected_cases=a.expected_cases or None, messages=len(msgs), agreeing=agree, agreement=rate,
              inputs=len(inputs), inputs_agreeing=sum(r["agree"] for r in inputs),
+             facts_match_messages=len(fm), facts_match_agreeing=sum(r["agree"] for r in fm),
+             agreement_when_facts_match=(sum(r["agree"] for r in fm) / len(fm)) if fm else None,
+             malformed_replies=dict(reimplementation=mal["ours"], package=mal["package"]),
              events_reimplementation=dict(count["ours"]), events_package=dict(count["package"]),
              disagreement_types=dict(types.most_common()), sample=sample,
              naming_rule=f"real name only at {THRESHOLD:.0%} agreement or more (naming rule, not a stopping rule)",
@@ -62,6 +69,9 @@ def main():
           f"Complete cases: {len(complete)}" + (f" of {a.expected_cases} expected" if a.expected_cases else "") +
           (f"; incomplete: {incomplete}" if incomplete else ""),
           f"Messages: {len(msgs)}; agreeing: {agree} ({100 * rate:.1f}%); test inputs: {s['inputs_agreeing']} of {len(inputs)}",
+          f"Write step alone (messages where the package's extracted facts match the facts given to the re-implementation): "
+          + (f"{s['facts_match_agreeing']} of {len(fm)} agree ({100 * s['agreement_when_facts_match']:.1f}%)" if fm else "no such message"),
+          f"Malformed replies: re-implementation {mal['ours']}, package {mal['package']}",
           f"Events, re-implementation: {dict(count['ours'])}; package: {dict(count['package'])}",
           f"Name in the paper by the naming rule: {s['name_in_paper']}", "", "Disagreements by type:"]
     md += [f"- {k}: {v}" for k, v in types.most_common()] or ["- none"]

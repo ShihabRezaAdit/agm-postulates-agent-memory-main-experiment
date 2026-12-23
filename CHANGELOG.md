@@ -175,3 +175,32 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   intervals, flagged messages listed. Workbook, key and ratings go to `results_naturalness/` (git-ignored).
 - `requirements-cpu.txt`: openpyxl==3.1.5. `.gitignore`: `results_naturalness/`.
 
+## 23 December 2026 (Mem0-style uses the released mem0ai update message; decided on debugging seeds, before any test output)
+Correction of the entry of 22 December: the Mem0-style system did not use mem0ai's released prompt. Its prompt
+(`UPDATE_PROMPT`, about 800 characters) was a condensed paraphrase of mem0ai 1.0.0's `DEFAULT_UPDATE_MEMORY_PROMPT`
+(5,310 characters) with the project's background rules added; "unchanged" meant unchanged project prompt.
+Decisions (PM, delegated by the user):
+- `llm/mem0_released.py` (new): verbatim copy, made programmatically from the installed mem0ai 1.0.0, of
+  `DEFAULT_UPDATE_MEMORY_PROMPT`, `get_update_memory_messages`, `remove_code_blocks` and `extract_json`, with their
+  SHA-256 values, and `parse_update_reply`, which reads a reply as the package does (whole reply after
+  remove_code_blocks must be JSON, else no events and the reply counts as malformed; items without text skipped;
+  UPDATE and DELETE use the item's id exactly as given, unknown ids skipped; NONE changes nothing).
+- `llm/llm_backend.py`: Mem0-style (`LLMMem0`) sends the released update message verbatim (retrieved memories as
+  `{"id": "0", "text": ...}` in retrieval order, new facts = the generator's facts, a stated design control that
+  isolates the write step), with the package's reply limit of 2,000 tokens (greedy decoding = temperature 0), no
+  background rules, and reads the reply with `parse_update_reply`. Earlier, a malformed reply added all new facts;
+  now, as in the package, it changes nothing (still counted in `bad_json`). KernelWrite (model decides the writes)
+  keeps its own prompt, 256-token limit and parser (`_write_project`, unchanged); option scoring and all other
+  systems are unchanged (checked against commit dbdd752 with the mock model). The mock model answers the released
+  message. `prompt_hash()` also covers the released prompt.
+- `llm/package_check_mem0.py`: both sides now send the released update message; per message it also logs the
+  package's extracted facts (read as the package reads them), whether they match the facts given to the
+  re-implementation (same literal by the template parser, or same text up to case and punctuation), and malformed
+  replies per side; JSON format is not enforced on either side (in-process endpoint; no vLLM). Mock options
+  `--malformed-every` (tests only). `llm/package_check_summary.py`: agreement on messages whose facts match (write
+  step alone) beside the main rate (the naming rule uses the main rate); malformed replies per side.
+- Tests: `llm/test_reading.py` checks the released prompt (SHA-256 and against the installed package), the reply
+  reading, the 2,000-token limit, and that every other system is identical to commit dbdd752 on the mock;
+  `llm/test_package_check.py` adds fact matching and planted malformed replies.
+- `slurm/trial_qwen3_8b.slurm`: `SYSTEMS` selects systems (default all).
+

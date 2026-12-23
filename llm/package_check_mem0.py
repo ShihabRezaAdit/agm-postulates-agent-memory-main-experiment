@@ -24,9 +24,17 @@ Offline: MEM0_TELEMETRY=False (the package's PostHog telemetry is otherwise on b
 output folder, HF_HUB_OFFLINE=1 and TRANSFORMERS_OFFLINE=1, a dummy API key, and a network guard (llm/net_guard.py)
 that refuses every connection to a host other than this machine. Refused attempts are counted in the provenance.
 
+Both sides use mem0ai's released update message (llm/mem0_released.py, verbatim) and read the reply as the package
+does; the re-implementation gets the generator's facts where the package extracts facts with the model, so each
+message also records the package's extracted facts and whether they match the facts given to the re-implementation
+(same literal by the project's template parser, or the same text up to case and punctuation): the summary reports
+the agreement on those messages separately (write step alone). Malformed replies (not valid JSON) are counted per
+side; JSON format is not enforced on either side.
+
 Outputs in <out>/<tag>/: events_<model>_seeds<a>-<b>[_shard]_pid.jsonl (one line per message: both event lists,
-the facts the package extracted, the gold facts, agreement), llm_<...>.jsonl (every request to the endpoint), and
-provenance_<...>.json. Summary: llm/package_check_summary.py --tag <tag>.
+the package's extracted facts, the facts given to the re-implementation, facts_match, malformed replies per side,
+agreement), llm_<...>.jsonl (every request to the endpoint), and provenance_<...>.json. Summary:
+llm/package_check_summary.py --tag <tag>.
 """
 import argparse, datetime, json, os, sys, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,12 +112,12 @@ class MockPkgModel:
     prompt through the exact reasoner (via llm_backend.MockModel). Tests only."""
     name, revision = "mock", "none"
 
-    def __init__(self, flip_every=0):
+    def __init__(self, flip_every=0, malformed_every=0):
         import llm_backend as L
-        self.L, self.m, self.flip_every, self.n_update = L, L.MockModel(), flip_every, 0
+        self.L, self.m, self.flip_every, self.malformed_every, self.n_update = L, L.MockModel(), flip_every, malformed_every, 0
 
-    def chat(self, messages, max_new_tokens):
-        import ast, re
+    def chat(self, messages, max_new_tokens, context=None):
+        import re
         L = self.L
         user = messages[-1]["content"]
         system = messages[0]["content"] if messages[0]["role"] == "system" else ""
@@ -118,18 +126,15 @@ class MockPkgModel:
             facts = [s.strip() + "." for s in re.split(r"(?<=[.!?])\s+", text) if s.strip(" .")]
             facts = [f[:-1] if f.endswith("..") else f for f in facts]
             return json.dumps({"facts": facts}), 0, 0
-        if user.startswith("You manage a memory store"):                 # project prompt (Mem0-style)
-            return self.m._answer(user), 0, 0
-        if "smart memory manager" in user:                               # package update prompt
-            blocks = re.findall(r"```\s*\n?(.*?)\n?\s*```", user, re.S)
-            old = ast.literal_eval(blocks[0].strip()) if "Current memory is empty" not in user else []
-            new = ast.literal_eval(blocks[-1].strip())
-            olds = "\n".join(f"{o['id']}: {o['text']}" for o in old) or "(none)"
-            ours = json.loads(self.m._answer(L.UPDATE_PROMPT.format(old=olds, new="\n".join("- " + t for t in new))))
-            self.n_update += 1
-            if self.flip_every and self.n_update % self.flip_every == 0:   # planted disagreement for the tests
-                ours["memory"] = [dict(e, event="NONE") if e["event"] == "ADD" else e for e in ours["memory"]]
-            return json.dumps(ours), 0, 0
+        if "smart memory manager" in user:                               # released update message (both sides)
+            reply = json.loads(self.m._answer(user))
+            if (context or {}).get("side") == "package":
+                self.n_update += 1
+                if self.flip_every and self.n_update % self.flip_every == 0:   # planted disagreement for the tests
+                    reply["memory"] = [dict(e, event="NONE") if e["event"] == "ADD" else e for e in reply["memory"]]
+                if self.malformed_every and self.n_update % self.malformed_every == 0:   # planted malformed reply
+                    return "Here is the updated memory: " + json.dumps(reply), 0, 0
+            return json.dumps(reply), 0, 0
         return "{}", 0, 0
 
 
@@ -152,13 +157,15 @@ class Endpoint:
                 with ep.lock:
                     t0 = time.perf_counter()
                     if isinstance(ep.backend, MockPkgModel):
-                        text, n_in, n_out = ep.backend.chat(msgs, max_new)
+                        text, n_in, n_out = ep.backend.chat(msgs, max_new, dict(ep.context))
                     else:
                         text, n_in, n_out = hf_chat(ep.backend, msgs, max_new)
                     dt = time.perf_counter() - t0
-                    ep.log.write(json.dumps(dict(context=ep.context, messages=msgs, max_tokens=max_new,
-                                                 temperature=body.get("temperature"), response_format=body.get("response_format"),
-                                                 reply=text, prompt_tokens=n_in, new_tokens=n_out, seconds=round(dt, 4)), ensure_ascii=False) + "\n")
+                    rec = dict(context=dict(ep.context), messages=msgs, max_tokens=max_new,
+                               temperature=body.get("temperature"), response_format=body.get("response_format"),
+                               reply=text, prompt_tokens=n_in, new_tokens=n_out, seconds=round(dt, 4))
+                    ep.recent.append(rec)
+                    ep.log.write(json.dumps(rec, ensure_ascii=False) + "\n")
                     ep.log.flush()
                 out = json.dumps({"id": "local", "object": "chat.completion", "created": int(time.time()), "model": body.get("model", ""),
                                   "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
@@ -169,7 +176,7 @@ class Endpoint:
                 self.end_headers()
                 self.wfile.write(out)
 
-        self.context = {}
+        self.context, self.recent = {}, []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -242,6 +249,31 @@ def ours_store(s):
     return {n.id: (n.text, n.t) for n in s.notes}
 
 
+def package_facts(reply):
+    """Facts from the package's fact-extraction reply, read as mem0ai 1.0.0 reads them (remove_code_blocks, then
+    json.loads(...)["facts"], falling back to extract_json); None when the package could not read them."""
+    import mem0_released as R
+    try:
+        r = R.remove_code_blocks(reply)
+        if not r.strip():
+            return []
+        try:
+            return list(json.loads(r)["facts"])
+        except json.JSONDecodeError:
+            return list(json.loads(R.extract_json(r))["facts"])
+    except Exception:
+        return None
+
+
+def fact_key(t):
+    """Comparable form of a fact: its literal when the project's template parser reads it, else the text in lower
+    case without punctuation."""
+    import re
+    import llm_backend as L
+    f = L.parse_text(str(t))
+    return ("literal", f.key()) if f is not None else ("text", " ".join(re.sub(r"[^\w\s]", " ", str(t).lower()).split()))
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -256,6 +288,7 @@ def main():
     ap.add_argument("--shard", default=None, help="i/N over the selected cases")
     ap.add_argument("--llm-url", default=None, help="external OpenAI-compatible endpoint; default: in-process endpoint")
     ap.add_argument("--flip-every", type=int, default=0, help="tests only (mock): plant a disagreement every N package updates")
+    ap.add_argument("--malformed-every", type=int, default=0, help="tests only (mock): plant a malformed package reply every N updates")
     ap.add_argument("--tag", required=True)
     ap.add_argument("--out", default=os.path.join(ROOT, "results_llm"))
     a = ap.parse_args()
@@ -264,7 +297,7 @@ def main():
         sys.exit("refused: debug mode runs only on seeds 2000 and above")
     if a.mode == "test" and not set(seeds) <= TEST_SEEDS:
         sys.exit("refused: test mode allows seeds 1000-1004 only")
-    if a.model != "mock" and (a.flip_every or a.max_messages):
+    if a.model != "mock" and (a.flip_every or a.max_messages or a.malformed_every):
         sys.exit("refused: --flip-every and --max-messages are for mock tests only")
     outdir = os.path.abspath(os.path.join(a.out, a.tag))
     os.makedirs(outdir, exist_ok=True)
@@ -279,7 +312,7 @@ def main():
     stag = f"_shard{shard[0]}of{shard[1]}" if shard else ""
     stem = f"{a.model}_seeds{seeds[0]}-{seeds[-1]}{stag}_pid{os.getpid()}"
     enc = make_encoder(a.encoder or ("hash" if a.model == "mock" else "minilm"))
-    backend = MockPkgModel(a.flip_every) if a.model == "mock" else L.HFModel(a.model)
+    backend = MockPkgModel(a.flip_every, a.malformed_every) if a.model == "mock" else L.HFModel(a.model)
     model_name = getattr(backend, "name", a.model)
     ep = None
     if a.llm_url:
@@ -305,7 +338,8 @@ def main():
                               HF_HUB_OFFLINE=os.environ["HF_HUB_OFFLINE"], TRANSFORMERS_OFFLINE=os.environ["TRANSFORMERS_OFFLINE"],
                               package_llm="provider vllm, local endpoint, temperature 0 (decoded greedily), released max_tokens 2000",
                               package_embedder="shared encoder through an adapter", vector_store="qdrant, local folder per case",
-                              ours="llm_backend.LLMMem0 (Mem0-style of the real-model runs), decision limit %s tokens" % L.LLMMem0.decision_tokens),
+                              ours="llm_backend.LLMMem0 (Mem0-style of the real-model runs: released update message, generator facts), decision limit %s tokens" % L.LLMMem0.decision_tokens,
+                              json_format="not enforced on either side (in-process endpoint)"),
                 versions=versions(), git_commit=git_commit(), prompt_sha256=L.prompt_hash(), host=__import__("socket").gethostname(),
                 slurm_job_id=os.environ.get("SLURM_JOB_ID"), start_utc=started.isoformat(), argv=sys.argv)
     prov_path = os.path.join(outdir, f"provenance_{stem}.json")
@@ -333,22 +367,36 @@ def main():
         if a.max_messages:
             msgs = msgs[:a.max_messages - 1] + [case["msg_phi"]]
         o_pkg, o_ours = {}, {}
+        import mem0_released as R
         for i, m in enumerate(msgs):
             if ep is not None:
-                ep.context = dict(seed=seed, case=case["id"], message=i)
-            b_o = ours_store(s)
+                ep.recent.clear()
+                ep.context = dict(seed=seed, case=case["id"], message=i, side="ours")
+            b_o, bad0 = ours_store(s), s.bad_json
             s.write(m)
             e_o = events_from_diff(b_o, ours_store(s), o_ours, i)
+            ours_malformed = s.bad_json - bad0
+            if ep is not None:
+                ep.context = dict(seed=seed, case=case["id"], message=i, side="package")
             b_p = package_store(pkg)
             ret = pkg.add([{"role": "user", "content": m.text}], user_id="world", infer=True)
             e_p = events_from_diff(b_p, package_store(pkg), o_pkg, i)
             ret_ev = sorted(r["event"] for r in (ret.get("results", []) if isinstance(ret, dict) else ret))
+            pk = [r for r in (ep.recent if ep is not None else []) if r["context"].get("side") == "package"]
+            fx = [r for r in pk if r["messages"] and r["messages"][0]["role"] == "system"]
+            up = [r for r in pk if "smart memory manager" in r["messages"][-1]["content"]]
+            pfacts = package_facts(fx[0]["reply"]) if fx else None
+            ours_facts = [t for t, _ in m.facts] or [m.text]
+            facts_match = pfacts is not None and sorted(map(fact_key, pfacts)) == sorted(map(fact_key, ours_facts))
+            pkg_malformed = sum(1 for r in up if R.parse_update_reply(r["reply"], 0)[1]) + (1 if fx and pfacts is None else 0)
             agree = e_o == e_p
             n_msgs += 1
             n_agree += agree
             fh.write(json.dumps(dict(seed=seed, case=case["id"], cls=case["cls"], message=i, is_input=(i == len(msgs) - 1),
-                                     text=m.text, gold_facts=[t for t, _ in m.facts], ours=e_o, package=e_p,
-                                     package_returned_events=ret_ev, agree=agree), ensure_ascii=False) + "\n")
+                                     text=m.text, gold_facts=[t for t, _ in m.facts], facts_given_to_reimplementation=ours_facts,
+                                     package_facts=pfacts, facts_match=facts_match, ours=e_o, package=e_p,
+                                     package_returned_events=ret_ev, ours_malformed=ours_malformed, package_malformed=pkg_malformed,
+                                     package_update_called=bool(up), agree=agree), ensure_ascii=False) + "\n")
             fh.flush()
         fh.write(json.dumps(dict(seed=seed, case=case["id"], case_complete=True, messages=len(msgs))) + "\n")
         fh.flush()
