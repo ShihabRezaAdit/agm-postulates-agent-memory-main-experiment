@@ -56,6 +56,30 @@ summed log-probability after the prompt; the length-normalised winner is stored 
 `slurm/robust_generation_qwen3_8b.slurm`). Tests: `python llm/test_reading.py` (mock model) and
 `python llm/test_option_scoring.py` (needs torch and transformers; CPU, seconds).
 
+### How the answer-level flags are computed (rows_*.csv)
+
+- Persons asked: the focal person of the input and one control person (the next person index). For each, all seven
+  attribute questions (options: the four values, or two for shift, and "unknown") and, for each literal of the
+  input, one probe "Is this statement true: <the positive template of that atom>" (yes / no / unknown): 15 calls
+  before the input and 15 after it, 30 per case and system.
+- Belief set per person: the conjunction of the answered literals (a value answer adds attribute = value; "yes" adds
+  the probed atom, "no" its negation; "unknown" adds nothing), closed under the background rules (logic.Belief).
+  No answer is compared with an expected answer: every flag is a property of the answers' belief sets.
+- The columns success, consistency, inclusion, vacuity, relevance are VIOLATION flags (postulates.check_basic):
+  True means the postulate failed. consistency True: the answers after the input contradict each other under the
+  rules for one of the two persons. success True: the answers after the input are consistent but do not entail
+  the input; when they are inconsistent, success is written False (an inconsistent set entails everything), so
+  success is informative only in consistent cases. inclusion True: the answers after the input hold something
+  that is not in (answers before) + input. vacuity (empty when the input contradicts the answers before): True
+  when the answers after the input lose something of (answers before) + input. relevance (non-interference) True:
+  the control person's beliefs changed.
+- table6 "Consistency viol. %" is the share of cases with consistency True; "added" rates subtract the full-context
+  agent's rate case by case.
+- Reader diagnosis: llm/diag_reader.py logs every question and probe with each reading's answer and the exact
+  reasoner's answer; llm/analyze_diag_reader.py reports accuracy and rebuilds the flags (job
+  slurm/diag_reader_qwen3_8b.slurm). Read mode "letter" (lettered options, answer = most probable letter token) is
+  prepared for comparison; the main reading stays "score".
+
 ## Job arrays (real-model runs on ARCC2)
 One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks cover all
 TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Every main run of a model runs entirely on

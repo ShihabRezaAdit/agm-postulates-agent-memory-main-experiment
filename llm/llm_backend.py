@@ -83,7 +83,28 @@ Return JSON: {{"memory": [{{"id": "<existing id or new>", "text": "<text>", "eve
 # Robustness check only (reading by generation): appended to READ_PROMPT; the reply must be an allowed option.
 GEN_SUFFIX = "\nAnswer with the option only, with no other words."
 GEN_MAX_NEW_TOKENS = 64
-READ_MODES = ("score", "generate")
+# Lettered multiple-choice reading (prepared 23 December 2026 for the reader diagnosis; NOT the main reading, which
+# stays "score"): the same prompt, with the options shown as lettered lines and the last line asking for the letter;
+# the answer is the option whose single letter token has the highest log-probability as the first token of the reply.
+READ_MODES = ("score", "generate", "letter")
+LETTERS = "ABCDEFGHIJ"
+_PLAIN_TAIL = "Options: {opts}\nReply with exactly one option."
+LETTER_TAIL = "Options:\n{opts}\nReply with the letter of exactly one option."
+
+
+def to_letter_prompt(prompt, options):
+    """The READ_PROMPT text of `prompt` with its options shown as lettered lines ("A. Paris") and the last line
+    asking for the letter; everything before the options is unchanged. Stops if the prompt is not a READ_PROMPT."""
+    tail = _PLAIN_TAIL.format(opts=", ".join(options))
+    if not prompt.endswith(tail):
+        raise ValueError("not a READ_PROMPT with these options")
+    lines = "\n".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(options))
+    return prompt[: -len(tail)] + LETTER_TAIL.format(opts=lines)
+
+
+def letter_prompt_hash():
+    import hashlib
+    return hashlib.sha256(LETTER_TAIL.encode()).hexdigest()
 
 
 def strict_option(out, options):
@@ -141,6 +162,14 @@ class CallLog:
         best_n = max(range(len(options)), key=lambda i: (norms[i], -i))
         res = dict(answer=options[best], answer_norm=options[best_n],
                    scores={o: [round(s_, 6), round(n_, 6), k] for o, s_, n_, k in zip(options, sums, norms, lengths)})
+        if self.raw_fh is not None:
+            self.stash_raw(prompt, kind, json.dumps(res["scores"]), options[best], 0, None)
+        return res
+
+    def _letter_result(self, prompt, kind, options, logps, mass):
+        best = max(range(len(options)), key=lambda i: (logps[i], -i))
+        res = dict(answer=options[best], letter=LETTERS[best], letter_mass=round(mass, 6),
+                   scores={o: [LETTERS[i], round(lp, 6)] for i, (o, lp) in enumerate(zip(options, logps))})
         if self.raw_fh is not None:
             self.stash_raw(prompt, kind, json.dumps(res["scores"]), options[best], 0, None)
         return res
@@ -239,6 +268,47 @@ class HFModel(CallLog):
         self.log(kind, dt, len(pre), sum(len(o) for o in opt_ids))
         return self._result(prompt, kind, options, sums, [len(o) for o in opt_ids])
 
+    def letter_ids(self, n):
+        """Token id of each of the first n letters as the first token of a reply; each letter must be one token that
+        decodes back to the letter (not an unknown-token id), and the ids must differ."""
+        ids = []
+        for c in LETTERS[:n]:
+            t = self.tok(c, add_special_tokens=False)["input_ids"]
+            if len(t) != 1 or self.tok.decode(t).strip() != c:
+                raise ValueError(f"letter {c!r} is not a single token of its own: {t}")
+            ids.append(t[0])
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"letters share token ids: {ids}")
+        return ids
+
+    def choose_letter(self, prompt, options, kind="question"):
+        """Lettered reading: prompt = to_letter_prompt(...); one forward pass over the rendered prompt; the
+        log-probability (float32 log-softmax over the whole vocabulary) of each option's letter token as the first
+        reply token; the answer is the option with the highest one (ties: the earlier option). letter_mass is the
+        total probability of the offered letters."""
+        import math
+        import torch
+        text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
+                                            add_generation_prompt=True, **self.template_kw)
+        pre = list(self.tok(text, add_special_tokens=False)["input_ids"])
+        lid = self.letter_ids(len(options))
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            ids = torch.tensor([pre], device=self.model.device)
+            try:
+                logits = self.model(input_ids=ids, logits_to_keep=1).logits[0, -1]
+            except TypeError:
+                logits = self.model(input_ids=ids).logits[0, -1]
+            logp = torch.log_softmax(logits.float(), dim=-1)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        dt = time.perf_counter() - t0
+        lps = [float(logp[i].item()) for i in lid]
+        self.log(kind, dt, len(pre), 1)
+        return self._letter_result(prompt, kind, options, lps, sum(math.exp(x) for x in lps))
+
     def __call__(self, prompt, max_new_tokens=256, kind="decision"):
         import torch
         text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
@@ -283,9 +353,16 @@ class MockModel(CallLog):
         self.log(kind, time.perf_counter() - t0, len(prompt.split()), sum(lengths))
         return self._result(prompt, kind, options, sums, lengths)
 
+    def choose_letter(self, prompt, options, kind="question"):
+        """Mock lettered reading: the exact-reasoner answer's letter gets log-probability 0, every other letter -5."""
+        t0 = time.perf_counter()
+        ans = self._answer(prompt)
+        self.log(kind, time.perf_counter() - t0, len(prompt.split()), 1)
+        return self._letter_result(prompt, kind, options, [0.0 if o == ans else -5.0 for o in options], 1.0)
+
     def _answer(self, prompt):
         if prompt.startswith("You answer questions"):
-            mem = re.search(r"Memories:\n(.*)\nQuestion: (.*)\nOptions: (.*)\n", prompt, re.S)
+            mem = re.search(r"Memories:\n(.*?)\nQuestion: (.*?)\nOptions:", prompt, re.S)
             pairs = []
             for line in mem.group(1).splitlines():
                 m = re.match(r"\[t=([0-9.]+)\] (.*)", line)
@@ -360,6 +437,10 @@ class LLMReaderMixin:
         score mode: option scoring, so every answer is an allowed option and nothing can be unparsed;
         generate mode (robustness check): generation with GEN_SUFFIX and a strict whole-answer parse."""
         self.answers += 1
+        if self.llm.read_mode == "letter":
+            res = self.llm.choose_letter(to_letter_prompt(prompt, options), options, kind=kind)
+            self.llm.parsed(res["answer"])
+            return res["answer"], None
         if self.llm.read_mode == "score":
             res = self.llm.choose(prompt, options, kind=kind)
             self.llm.parsed(res["answer"])

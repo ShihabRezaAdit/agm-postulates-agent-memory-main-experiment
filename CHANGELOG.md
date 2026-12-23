@@ -147,6 +147,35 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (reader diagnosis after the trial; lettered reading prepared, not switched on)
+
+- Trial outputs (jobs 4332439, 4332497, commit 2fbc0a4) copied to `results_llm/trial_after_fix/` and
+  `results_llm/trial_mem0_released/`. Both pass the health check; the answer-level consistency violation rate is
+  71.4% (5 of 7 cases) for the full-context agent and for KernelWrite with exact writes, whose stores are exact.
+  The row columns are violation flags (True = violated), so table6's 71.4 is right; success False means "not
+  violated", and it is written False whenever the answers are inconsistent. H200 main runs on hold (PM).
+- `llm/diag_reader.py` (new): debugging seeds only; runs the run_llm.py loop for the full-context agent and
+  KernelWrite with exact writes and logs every question and probe: memory block, options, summed and
+  length-normalised scores, lettered reading, all answers and the exact reasoner's answer on the same memory block.
+  The run's own answers stay the summed reading.
+- `llm/analyze_diag_reader.py` (new): accuracy against the exact answers by system, question type, stage, role,
+  attribute, token length of the correct option and kind of correct answer; wrong "unknown" / "no" / "yes" /
+  value; where the summed and normalised (and lettered) readings differ; violation flags rebuilt from each reading
+  exactly as run_llm.py builds them.
+- `llm/llm_backend.py`: read mode "letter" prepared (READ_MODES; `to_letter_prompt`: same prompt, options as
+  "A. Paris" lines, last line "Reply with the letter of exactly one option."; `HFModel.choose_letter`: one forward
+  pass, log-probability of each offered letter as the first reply token, letters must be single tokens of their own;
+  `MockModel.choose_letter`). The main reading stays "score"; prompt_hash unchanged (letter_prompt_hash separate).
+  MockModel's prompt parser accepts both option formats.
+- `slurm/diag_reader_qwen3_8b.slurm` (new): Qwen3-8B, seed 2000, 7 cases, gpu-a100 by default (gpu-h200 with
+  --partition), 1 hour limit, analysis at the end.
+- Tests: `llm/test_diag_reader.py` (mock and a planted wrong reader: rebuilt flags equal run_llm.py's rows; wrong
+  answers counted; planted disagreements counted; letter mode gives the main reading's flags on the mock; seed
+  refusal) ALL PASS; `llm/test_letter_reading.py` (tiny Qwen3-style model: letter scores equal a direct forward
+  pass; a letter that is not a token of its own is refused) ALL PASS, and `llm/test_option_scoring.py` ALL PASS
+  (both run with torch 2.16.0 and transformers 5.27.1, the cluster's versions); test_reading, test_sharding,
+  test_h6, test_trial_check ALL PASS. Main-run arrays unchanged.
+
 ## 23 December 2026 (article fix in the case generator; exact-reasoner rerun results_repro_v4)
 
 - `world.py`: the indefinite article before a value word is chosen from the following word (`article()`; "an
