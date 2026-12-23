@@ -30,7 +30,10 @@ import llm_backend as L
 
 TEST_SEEDS = set(range(1000, 1005))
 FIELDS = ["model", "embedder", "system", "seed", "case", "cls", "success", "consistency", "inclusion", "vacuity",
-          "relevance", "answers", "unparsed", "decisions", "bad_json", "llm_calls", "llm_seconds"]
+          "relevance", "answers", "unparsed", "decisions", "bad_json", "llm_calls", "llm_seconds",
+          # reading rule, and the robustness reading by length-normalised option score (score mode only)
+          "read_mode", "norm_success", "norm_consistency", "norm_inclusion", "norm_vacuity", "norm_relevance",
+          "answers_differ_norm"]
 CALL_FIELDS = ["model", "embedder", "system", "seed", "case", "kind", "seconds", "prompt_tokens", "new_tokens"]
 
 
@@ -141,10 +144,14 @@ def main():
     ap.add_argument("--seeds", type=int, default=1, help="number of consecutive seeds from --seed-start")
     ap.add_argument("--per-class", type=int, default=6)
     ap.add_argument("--max-cases", type=int, default=0, help="stop after this many cases per seed (trial runs); 0 = all")
+    ap.add_argument("--first-per-class", type=int, default=0,
+                    help="keep only the first N cases of each input class in the case list (subsets of the main cases); 0 = all")
     ap.add_argument("--n-inert", type=int, default=20)
     ap.add_argument("--tag", required=True, help="output tag, for example trial or main")
     ap.add_argument("--out", default=os.path.join(HERE, "..", "results_llm"))
     ap.add_argument("--shard", default=None, help="i/N: run only shard i of N (disjoint by seed and case index)")
+    ap.add_argument("--read-mode", default="score", choices=list(L.READ_MODES),
+                    help="score: answers by option scoring (main); generate: by generation with a strict parse (robustness check)")
     ap.add_argument("--save-raw", action="store_true",
                     help="diagnosis: write every call's prompt, raw output and parse result to <out>/<tag>/raw/*.jsonl "
                          "(debug mode only; never part of the result rows)")
@@ -168,19 +175,22 @@ def main():
     stag = f".shard{shard[0]}of{shard[1]}" if shard else ""
     started = datetime.datetime.now(datetime.timezone.utc)
     llm = L.MockModel() if a.model == "mock" else L.HFModel(a.model)
+    llm.read_mode = a.read_mode
     emb = STEmb(a.embedder) if a.embedder in L.EMBEDDERS else make_emb(a.embedder)
 
     prov = dict(tag=a.tag, mode=a.mode, model_key=a.model, model_id=llm.name, model_revision=llm.revision,
                 encoder_key=a.embedder, encoder_id=L.EMBEDDERS.get(a.embedder, (a.embedder, None))[0],
                 encoder_revision=L.EMBEDDERS.get(a.embedder, (None, None))[1], systems=names, seeds=seeds,
-                per_class=a.per_class, max_cases=a.max_cases, n_inert=a.n_inert, n_ent=8, p_told=0.6,
+                per_class=a.per_class, max_cases=a.max_cases, first_per_class=a.first_per_class, n_inert=a.n_inert, n_ent=8, p_told=0.6,
                 python_hash_seed=os.environ.get("PYTHONHASHSEED"), versions=versions(), git_commit=git_commit(),
                 prompt_sha256=L.prompt_hash(), code_sha256={f: file_hash(os.path.join(HERE, f)) for f in ("llm_backend.py", "run_llm.py")},
                 host=socket.gethostname(), slurm_job_id=os.environ.get("SLURM_JOB_ID"), gpu=gpu_name(),
                 start_utc=started.isoformat(), argv=sys.argv,
                 shard=None if not shard else dict(index=shard[0], count=shard[1], rule="position of (seed, case index) modulo count"),
                 cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
-                chat_template_check=getattr(llm, "template_check", None), raw_output_file=None)
+                chat_template_check=getattr(llm, "template_check", None), raw_output_file=None,
+                read_mode=a.read_mode, decision_tokens={n: getattr(L.SYSTEMS[n][0], "decision_tokens", None) for n in names},
+                generation_max_new_tokens=L.GEN_MAX_NEW_TOKENS if a.read_mode == "generate" else None)
     prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
                                      f"{stag.replace('.', '_')}_pid{os.getpid()}.json")
     if a.save_raw:
@@ -202,10 +212,15 @@ def main():
             calls = os.path.join(here, f"calls_{a.model}_{enc}_seed{seed}{stag}.csv")
             existing = [os.path.join(outdir, base + ".csv")] + sorted(glob.glob(os.path.join(sharddir, base + ".shard*.csv")))
             files[enc] = (rows, done_keys(existing), open_append(rows, FIELDS), open_append(calls, CALL_FIELDS))
+        seen_cls = {}
         try:
             for ci, case in enumerate(gen_cases(seed, a.per_class, n_ent=8, p_told=0.6, n_inert=a.n_inert)):
                 if a.max_cases and ci >= a.max_cases:
                     break
+                if a.first_per_class:
+                    seen_cls[case["cls"]] = seen_cls.get(case["cls"], 0) + 1
+                    if seen_cls[case["cls"]] > a.first_per_class:
+                        continue
                 position += 1
                 if shard and position % shard[1] != shard[0]:
                     continue
@@ -225,9 +240,12 @@ def main():
                         s.write(m)
                     pr = [l[:3] for l in case["phi"].lits]
                     K0 = s.readout_llm(ents, pr)
+                    K0n = s.belief_norm
                     s.write(case["msg_phi"])
                     K1 = s.readout_llm(ents, pr)
+                    K1n = s.belief_norm
                     r = P.check_basic(K0, K1, case["phi"])
+                    rn = P.check_basic(K0n, K1n, case["phi"]) if K0n is not None else {}
                     recs = llm.pop()
                     for rec in recs:
                         cw.writerow(rec)
@@ -235,7 +253,11 @@ def main():
                                      success=r["success"], consistency=r["consistency"], inclusion=r["inclusion"],
                                      vacuity=r["vacuity"], relevance=r["relevance"], answers=s.answers, unparsed=s.unparsed,
                                      decisions=getattr(s, "decisions", 0), bad_json=getattr(s, "bad_json", 0),
-                                     llm_calls=llm.calls - c0, llm_seconds=round(sum(x["seconds"] for x in recs), 4)))
+                                     llm_calls=llm.calls - c0, llm_seconds=round(sum(x["seconds"] for x in recs), 4),
+                                     read_mode=a.read_mode, norm_success=rn.get("success", ""), norm_consistency=rn.get("consistency", ""),
+                                     norm_inclusion=rn.get("inclusion", ""), norm_vacuity=rn.get("vacuity", ""),
+                                     norm_relevance=rn.get("relevance", ""),
+                                     answers_differ_norm=getattr(s, "answers_differ_norm", 0) if a.read_mode == "score" else ""))
                     rfh.flush(); cfh.flush()
                     written += 1
         finally:

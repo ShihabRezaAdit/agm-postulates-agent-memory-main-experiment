@@ -56,6 +56,8 @@ def main():
     ap.add_argument("--seeds", type=int, required=True)
     ap.add_argument("--per-class", type=int, default=6)
     ap.add_argument("--max-cases", type=int, default=0)
+    ap.add_argument("--first-per-class", type=int, default=0,
+                    help="keep only the first N cases of each input class in the case list (subsets of the main cases); 0 = all")
     ap.add_argument("--n-inert", type=int, default=20)
     a = ap.parse_args()
     outdir = os.path.abspath(os.path.join(a.out, a.tag))
@@ -65,10 +67,14 @@ def main():
     problems, report = [], []
     plan = []
     for seed in range(a.seed_start, a.seed_start + a.seeds):
-        order = []
+        order, seen_cls = [], {}
         for ci, case in enumerate(gen_cases(seed, a.per_class, n_ent=8, p_told=0.6, n_inert=a.n_inert)):
             if a.max_cases and ci >= a.max_cases:
                 break
+            if a.first_per_class:
+                seen_cls[case["cls"]] = seen_cls.get(case["cls"], 0) + 1
+                if seen_cls[case["cls"]] > a.first_per_class:
+                    continue
             order.append(str(case["id"]))
         pos = {c: i for i, c in enumerate(order)}
         for enc in sorted({(a.embedder if L.SYSTEMS[n][1] else "none") for n in names}):

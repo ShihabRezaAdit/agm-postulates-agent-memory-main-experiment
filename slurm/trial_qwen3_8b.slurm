@@ -4,13 +4,18 @@
 # calls per case and GPU memory. Never touches the test seeds 1000-1004.
 # Output tag: TAG (default trial). A rerun needs a new tag, because finished rows are never rerun:
 #   sbatch --export=ALL,TAG=trial_after_fix slurm/trial_qwen3_8b.slurm
+# Partition: gpu-h200 by default; on an A100: sbatch --partition=gpu-a100 --export=ALL,TAG=... slurm/trial_qwen3_8b.slurm
+# Time limit set for the slower A100: diagnostic job 4332427 (A100, two processes on one GPU) took about 2,500 s per
+# case and process; 7 cases x 2,512 s = 4.9 h; x 1.5 = 7.3 h; + 0.5 h for loading = 7.8 h -> 8 h.
+# Answers are read by option scoring (default --read-mode score). The job ends with a pass/fail line: every system
+# must have at most 5% unparsed answers and at most 5% malformed write decisions.
 #SBATCH --job-name=agm-trial-qwen3-8b
 #SBATCH --account=proj-606
 #SBATCH --partition=gpu-h200
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --time=04:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
 #SBATCH --export=ALL
@@ -34,4 +39,16 @@ for p in sorted(glob.glob("results_llm/" + os.environ.get("TAG", "trial") + "/ca
             print(f"{p.split('/')[-1]} {kind}: calls {len(s)}, mean s/call {st.mean(s):.3f}, median {st.median(s):.3f}, max {max(s):.3f}")
 PY
 nvidia-smi --query-gpu=memory.used --format=csv
+python - <<'PY'
+import csv, os
+p = os.path.join("results_llm", os.environ.get("TAG", "trial"), "table6.csv")
+rows = list(csv.DictReader(open(p)))
+bad = []
+for r in rows:
+    for k in ("unparsed_pct", "malformed_decision_pct"):
+        v = r.get(k, "")
+        if v not in ("", "None") and float(v) > 5.0:
+            bad.append(f"{r['system']} ({r['encoder']}): {k} = {float(v):.1f}%")
+print("TRIAL PASSES: every system at most 5% unparsed answers and 5% malformed decisions" if not bad else "TRIAL FAILS: " + "; ".join(bad))
+PY
 echo "end $(date -u +%FT%TZ)"

@@ -47,6 +47,12 @@ result to `results_llm/<tag>/raw/`; `python llm/raw_summary.py --tag <tag>` prin
 `python llm/check_chat_template.py --model qwen3-8b` checks the chat template (thinking off) from the tokenizer alone;
 `sbatch slurm/diag_raw_qwen3_8b.slurm` runs two debugging cases on one H200 with raw outputs.
 
+Reading answers: questions and yes/no probes are answered by option scoring (the allowed option with the highest
+summed log-probability after the prompt; the length-normalised winner is stored as a robustness reading).
+`--read-mode generate` reads by generation with a strict whole-answer parse (robustness check,
+`slurm/robust_generation_qwen3_8b.slurm`). Tests: `python llm/test_reading.py` (mock model) and
+`python llm/test_option_scoring.py` (needs torch and transformers; CPU, seconds).
+
 ## Job arrays (real-model runs on ARCC2)
 One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks (default 4) cover all
 TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Each task writes a timing record

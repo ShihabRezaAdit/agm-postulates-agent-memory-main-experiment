@@ -114,3 +114,36 @@ prompts or parsers is changed until the raw outputs have been read; the changes 
   two processes on one H200, 50-minute limit.
 - `slurm/trial_qwen3_8b.slurm`: output tag from `TAG` (default `trial`), so that the trial can be rerun under a new tag.
 
+## 22 December 2026 (reading and write-decision fixes; decided on debugging seeds, before any test output)
+Diagnostic job 4332427 (gpu-a100, debugging seed 2001, 2 cases, 1,052 raw calls): thinking mode is off (the
+template adds the empty thinking block; no thinking tags in any output). The failures were token-limit cut-offs:
+25-45% of the question answers per system began an explanation ("To determine ... we need to analyze ...") and were
+cut at 12 tokens, one yes/no probe likewise at 6; 10.1% of the KernelWrite (model decides the writes) decisions
+were cut at 256 tokens because the prompt asks for an event for every stored note of the person; 0.5% of the
+Mem0-style decisions were cut. Changes (user decisions, logged in the internal plan's decisions log):
+- Questions and yes/no probes are read by option scoring (`HFModel.choose`): for each allowed option o (the
+  attribute's values plus "unknown"; or yes, no, unknown), score(o) = sum of log p(token | rendered prompt, earlier
+  option tokens) over the option's own tokens; the answer is the option with the highest summed score (ties: the
+  earlier option). The prompts and options are unchanged. Every answer is an allowed option, so unparsed answers
+  cannot occur (the counters stay and read 0). The length-normalised score (sum / number of tokens) and its winner
+  are stored as a robustness reading: rows carry `norm_success` ... `norm_relevance` (postulate checks on the
+  normalised answers) and `answers_differ_norm`. Rows also carry `read_mode`.
+- KernelWrite (model decides the writes), our own repair, uses `KERNEL_UPDATE_PROMPT`: only memories that change
+  (ADD, UPDATE, DELETE) are listed, `{"memory": []}` when nothing changes; same JSON shape; reply limit 256 tokens.
+- Mem0-style keeps the released Mem0 prompt unchanged (checked by hash); its reply limit is raised from 256 to 512.
+- Robustness check (exploratory): `--read-mode generate` reads questions and probes by generation with the
+  instruction "Answer with the option only, with no other words." (appended), up to 64 new tokens, and a strict
+  parse: the whole reply, lower-cased and without punctuation, must equal one allowed option.
+  `slurm/robust_generation_qwen3_8b.slurm` (not run): Qwen3-8B, all-MiniLM-L6-v2, five systems, test seed 1000, the
+  first two cases of each class of the main case list (14 cases). New option `--first-per-class` in run_llm.py and
+  merge_shards.py selects such subsets.
+- `prompt_hash()` covers the read prompt, both update prompts and the generation instruction.
+- `slurm/trial_qwen3_8b.slurm`: time limit 8 h, set for the A100 (diagnostic timing: about 2,500 s per case and
+  process with two processes on an A100; 7 x 2,512 s x 1.5 + 0.5 h); runs on gpu-h200 by default or on gpu-a100 with
+  `--partition=gpu-a100`; ends with a pass/fail line (every system at most 5% unparsed answers and 5% malformed
+  decisions).
+- Tests: `llm/test_reading.py` (mock: prompts unchanged, strict parse, no unparsed answers, KernelWrite lists only
+  changes, Mem0 keeps NONE events, generation and scoring agree on the mock, same postulate results as the earlier
+  code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
+  unpadded forward pass per option; fails when the position arithmetic is broken).
+

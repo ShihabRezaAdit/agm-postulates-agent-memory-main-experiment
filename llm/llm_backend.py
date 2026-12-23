@@ -67,6 +67,32 @@ For every new fact and every existing memory decide one event: ADD (new fact not
 Rules: same as common knowledge: one value per attribute; city determines country; on-site office determines city; vegan or vegetarian excludes steak and sushi, pescatarian excludes steak; on-site office plus night shift means commute by night bus.
 Return JSON: {{"memory": [{{"id": "<existing id or new>", "text": "<text>", "event": "ADD|UPDATE|DELETE|NONE"}}]}}"""
 
+# KernelWrite (model decides the writes) is our own repair; its prompt (decided 22 December 2026 on debugging seeds,
+# before any test output) asks only for the memories that change, because listing NONE for every stored note made
+# the reply grow with the window and 10% of the decisions were cut off at the token limit (diagnostic job 4332427).
+# The output JSON keeps the shape of the Mem0 prompt. The Mem0-style system keeps UPDATE_PROMPT unchanged.
+KERNEL_UPDATE_PROMPT = """You manage a memory store. Existing memories (id: text):
+{old}
+New facts:
+{new}
+For every new fact and every existing memory that changes, give one event: ADD (new fact not present), UPDATE (replace the text of an existing memory by a new fact about the same attribute), DELETE (existing memory contradicts the new facts, taking the Rules into account). Do not list memories that stay unchanged.
+Rules: same as common knowledge: one value per attribute; city determines country; on-site office determines city; vegan or vegetarian excludes steak and sushi, pescatarian excludes steak; on-site office plus night shift means commute by night bus.
+Return JSON: {{"memory": [{{"id": "<existing id or new>", "text": "<text>", "event": "ADD|UPDATE|DELETE"}}]}}; return {{"memory": []}} if nothing changes."""
+
+# Robustness check only (reading by generation): appended to READ_PROMPT; the reply must be an allowed option.
+GEN_SUFFIX = "\nAnswer with the option only, with no other words."
+GEN_MAX_NEW_TOKENS = 64
+READ_MODES = ("score", "generate")
+
+
+def strict_option(out, options):
+    """Generation reading (robustness check): the whole reply, lower-cased, without punctuation and with spaces
+    collapsed, must equal one allowed option treated the same way; otherwise None (unparsed)."""
+    norm = lambda x: " ".join(re.sub(r"[^\w\s]", " ", x.lower()).split())
+    o = norm(out)
+    hits = [opt for opt in options if norm(opt) == o]
+    return hits[0] if len(hits) == 1 else None
+
 
 class CallLog:
     """Per-call timing shared by the model wrappers: kind is decision, question or probe.
@@ -78,6 +104,7 @@ class CallLog:
     through parsed(); this only records it and never changes what they return. Raw outputs never enter the
     result rows."""
     raw_fh = None
+    read_mode = "score"         # how questions and probes are read: "score" (main) or "generate" (robustness check)
 
     def __init__(self):
         self.calls, self.records, self.context, self._pending = 0, [], {}, None
@@ -93,7 +120,7 @@ class CallLog:
         import hashlib
         self._pending = dict(self.context, call=self.calls, kind=kind, prompt_id=hashlib.sha256(prompt.encode()).hexdigest()[:16],
                              prompt=prompt, raw=raw, text=text, new_tokens=n_new, max_new_tokens=max_new,
-                             hit_token_limit=n_new >= max_new, parsed=None, parse_error=None)
+                             hit_token_limit=(max_new is not None and n_new >= max_new), parsed=None, parse_error=None)
 
     def parsed(self, value=None, error=None):
         """Called by the parsers with what they made of the last output (recording only)."""
@@ -106,6 +133,16 @@ class CallLog:
             self.raw_fh.write(json.dumps(self._pending, ensure_ascii=False) + "\n")
             self.raw_fh.flush()
         self._pending = None
+
+    def _result(self, prompt, kind, options, sums, lengths):
+        norms = [s_ / max(1, n) for s_, n in zip(sums, lengths)]
+        best = max(range(len(options)), key=lambda i: (sums[i], -i))
+        best_n = max(range(len(options)), key=lambda i: (norms[i], -i))
+        res = dict(answer=options[best], answer_norm=options[best_n],
+                   scores={o: [round(s_, 6), round(n_, 6), k] for o, s_, n_, k in zip(options, sums, norms, lengths)})
+        if self.raw_fh is not None:
+            self.stash_raw(prompt, kind, json.dumps(res["scores"]), options[best], 0, None)
+        return res
 
     def pop(self):
         self.flush_raw()
@@ -161,6 +198,46 @@ class HFModel(CallLog):
         self.model.eval()
         self.template_check = check_chat_template(self.tok, self.template_kw)
 
+    def choose(self, prompt, options, kind="question"):
+        """Option scoring: score(o) = sum over the tokens o_1..o_m of option o (tokenized on its own, no special
+        tokens) of log p(o_j | rendered prompt, o_1..o_{j-1}), from one forward pass over all options (left-padded,
+        explicit position ids, logits of the last tokens only, log-softmax in float32 over the whole vocabulary).
+        The answer is the option with the highest summed score (ties: the earlier option); the length-normalised
+        score (sum / m) and its winner are returned for the robustness report."""
+        import torch
+        text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
+                                            add_generation_prompt=True, **self.template_kw)
+        pre = list(self.tok(text, add_special_tokens=False)["input_ids"])
+        opt_ids = [list(self.tok(o, add_special_tokens=False)["input_ids"]) for o in options]
+        mmax = max(len(o) for o in opt_ids)
+        seqs = [pre + o for o in opt_ids]
+        L = max(len(x) for x in seqs)
+        pad = self.tok.pad_token_id if self.tok.pad_token_id is not None else self.tok.eos_token_id
+        ids = torch.tensor([[pad] * (L - len(x)) + x for x in seqs], device=self.model.device)
+        mask = torch.tensor([[0] * (L - len(x)) + [1] * len(x) for x in seqs], device=self.model.device)
+        pos = (mask.cumsum(-1) - 1).clamp(min=0)
+        K = mmax + 1
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            try:
+                logits = self.model(input_ids=ids, attention_mask=mask, position_ids=pos, logits_to_keep=K).logits
+            except TypeError:       # transformers without logits_to_keep
+                logits = self.model(input_ids=ids, attention_mask=mask, position_ids=pos).logits[:, -K:, :]
+            logp = torch.log_softmax(logits.float(), dim=-1)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        dt = time.perf_counter() - t0
+        sums = []
+        for i, o in enumerate(opt_ids):
+            m = len(o)
+            # every row ends at position L-1; token j of the option sits at L-m+j and is predicted by the logits at
+            # L-m+j-1, which is kept index K-m+j-1
+            sums.append(float(sum(logp[i, K - m + j - 1, o[j]].item() for j in range(m))))
+        self.log(kind, dt, len(pre), sum(len(o) for o in opt_ids))
+        return self._result(prompt, kind, options, sums, [len(o) for o in opt_ids])
+
     def __call__(self, prompt, max_new_tokens=256, kind="decision"):
         import torch
         text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
@@ -196,6 +273,15 @@ class MockModel(CallLog):
         self.stash_raw(prompt, kind, out, out, len(out.split()), max_new_tokens)
         return out
 
+    def choose(self, prompt, options, kind="question"):
+        """Mock option scoring: the exact-reasoner answer gets log-probability 0, every other option -5 per word."""
+        t0 = time.perf_counter()
+        ans = self._answer(prompt)
+        lengths = [len(o.split()) for o in options]
+        sums = [0.0 if o == ans else -5.0 * n for o, n in zip(options, lengths)]
+        self.log(kind, time.perf_counter() - t0, len(prompt.split()), sum(lengths))
+        return self._result(prompt, kind, options, sums, lengths)
+
     def _answer(self, prompt):
         if prompt.startswith("You answer questions"):
             mem = re.search(r"Memories:\n(.*)\nQuestion: (.*)\nOptions: (.*)\n", prompt, re.S)
@@ -227,8 +313,10 @@ class MockModel(CallLog):
         nf = [parse_text(t) for t in news]
         ks = kernels([f if f is not None else Formula({}) for f in fs], Formula.conj([f for f in nf if f is not None]))
         dead = {min(k) for k in ks if k}
+        only_changes = "Do not list memories that stay unchanged" in prompt
         for i, (oid, t) in enumerate(olds):
-            ev.append({"id": oid, "text": t, "event": "DELETE" if i in dead else "NONE"})
+            if i in dead or not only_changes:
+                ev.append({"id": oid, "text": t, "event": "DELETE" if i in dead else "NONE"})
         for t, f in zip(news, nf):
             if not any(g is not None and f is not None and g.key() == f.key() for g in fs):
                 ev.append({"id": "new", "text": t, "event": "ADD"})
@@ -240,24 +328,36 @@ class LLMReaderMixin:
     llm = None
     unparsed = 0
     answers = 0
+    answers_differ_norm = 0     # questions and probes where the length-normalised score picks another option
+
+    def _read(self, prompt, options, kind):
+        """Returns (answer, answer by length-normalised score) as option strings, or None where unparsed.
+        score mode: option scoring, so every answer is an allowed option and nothing can be unparsed;
+        generate mode (robustness check): generation with GEN_SUFFIX and a strict whole-answer parse."""
+        self.answers += 1
+        if self.llm.read_mode == "score":
+            res = self.llm.choose(prompt, options, kind=kind)
+            self.llm.parsed(res["answer"])
+            self.answers_differ_norm += res["answer"] != res["answer_norm"]
+            return res["answer"], res["answer_norm"]
+        out = self.llm(prompt + GEN_SUFFIX, max_new_tokens=GEN_MAX_NEW_TOKENS, kind=kind)
+        hit = strict_option(out, options)
+        if hit is None:
+            self.unparsed += 1
+            self.llm.parsed(None, "reply is not exactly one allowed option")
+        else:
+            self.llm.parsed(hit)
+        return hit, None
 
     def ask(self, e, a):
         q = QUERY[a].format(E=NAMES[e])
         ctx = self.notes_for(q, e)
         mem = "\n".join(f"[t={n.t:.3f}] {n.text}" for n in sorted(ctx, key=lambda n: n.t))
-        opts = ", ".join([surf(v) for v in ATTRS[a]] + ["unknown"])
-        self.answers += 1
-        out = self.llm(READ_PROMPT.format(mem=mem or "(none)", q=q, opts=opts), max_new_tokens=12, kind="question").strip().lower()
-        for v in sorted(ATTRS[a], key=lambda v: -len(surf(v))):
-            if surf(v).lower() in out:
-                self.llm.parsed(surf(v))
-                return v
-        if "unknown" not in out:
-            self.unparsed += 1
-            self.llm.parsed(None, "no allowed option found")
-        else:
-            self.llm.parsed("unknown")
-        return None
+        options = [surf(v) for v in ATTRS[a]] + ["unknown"]
+        to_v = {surf(v): v for v in ATTRS[a]}
+        ans, ans_n = self._read(READ_PROMPT.format(mem=mem or "(none)", q=q, opts=", ".join(options)), options, "question")
+        self._last_norm = to_v.get(ans_n)
+        return to_v.get(ans)
 
     def probe(self, e, a, v):
         """Yes / no / unknown probe for one atom (used for the atom of the input, so that
@@ -266,33 +366,29 @@ class LLMReaderMixin:
         q = "Is this statement true: " + st
         ctx = self.notes_for(QUERY[a].format(E=NAMES[e]), e)
         mem = "\n".join(f"[t={n.t:.3f}] {n.text}" for n in sorted(ctx, key=lambda n: n.t))
-        self.answers += 1
-        out = self.llm(READ_PROMPT.format(mem=mem or "(none)", q=q, opts="yes, no, unknown"), max_new_tokens=6, kind="probe").strip().lower()
-        if out.startswith("yes"):
-            self.llm.parsed("yes")
-            return lit_mask(a, v)
-        if out.startswith("no"):
-            self.llm.parsed("no")
-            return lit_mask(a, v, True)
-        if "unknown" not in out:
-            self.unparsed += 1
-            self.llm.parsed(None, "does not start with yes or no and has no unknown")
-        else:
-            self.llm.parsed("unknown")
-        return VALID
+        ans, ans_n = self._read(READ_PROMPT.format(mem=mem or "(none)", q=q, opts="yes, no, unknown"), ["yes", "no", "unknown"], "probe")
+        to_m = {"yes": lit_mask(a, v), "no": lit_mask(a, v, True)}
+        self._last_norm = to_m.get(ans_n, VALID)
+        return to_m.get(ans, VALID)
 
     def readout_llm(self, entities, probes=()):
+        """Belief set from the answers; in score mode also the belief set from the length-normalised answers
+        (self.belief_norm, robustness report), None in generate mode."""
         from logic import Belief
-        b = Belief()
+        b, bn = Belief(), Belief()
         for e in entities:
-            acc = VALID
+            acc = accn = VALID
             for a in ATTR_LIST:
                 v = self.ask(e, a)
                 if v is not None:
                     acc &= lit_mask(a, v)
-            b.m[e] = acc
+                if self._last_norm is not None:
+                    accn &= lit_mask(a, self._last_norm)
+            b.m[e], bn.m[e] = acc, accn
         for (e, a, v) in probes:
             b.m[e] = b.get(e) & self.probe(e, a, v)
+            bn.m[e] = bn.get(e) & self._last_norm
+        self.belief_norm = bn if self.llm.read_mode == "score" else None
         return b
 
 
@@ -317,6 +413,8 @@ class LLMMem0(LLMReaderMixin, Mem0AUD):
     """Mem0-style control flow with the decision made by the model."""
     bad_json = 0
     decisions = 0
+    update_prompt = UPDATE_PROMPT     # released Mem0 prompt, unchanged
+    decision_tokens = 512             # reply limit raised from 256 on 22 December 2026 (debugging seeds, before any test output)
 
     def notes_for(self, q, e):
         return self._search(q, self.k_read)
@@ -328,7 +426,8 @@ class LLMMem0(LLMReaderMixin, Mem0AUD):
         self.shown += len(w)
         old = "\n".join(f"{i}: {n.text}" for i, n in enumerate(w)) or "(none)"
         self.decisions += 1
-        out = self.llm(UPDATE_PROMPT.format(old=old, new="\n".join("- " + t for t in texts)), kind="decision")
+        out = self.llm(self.update_prompt.format(old=old, new="\n".join("- " + t for t in texts)),
+                       max_new_tokens=self.decision_tokens, kind="decision")
         err = None
         try:
             ev = json.loads(re.search(r"\{.*\}", out, re.S).group(0))["memory"]
@@ -357,7 +456,10 @@ class LLMMem0(LLMReaderMixin, Mem0AUD):
 class LLMKernelModel(LLMMem0):
     """KernelWrite (model decides the writes): the write window is every stored note about the person of the
     message (exact entity index, as KernelWrite), the decision is made by the model with the Mem0-style prompt
-    and parser (as LLMMem0), and questions are answered from the same entity index."""
+    and parser (as LLMMem0), and questions are answered from the same entity index. Its prompt asks only for the
+    memories that change (KERNEL_UPDATE_PROMPT); reply limit 256 tokens."""
+    update_prompt = KERNEL_UPDATE_PROMPT
+    decision_tokens = 256
 
     def window(self, texts):
         return list(self._w)
@@ -382,4 +484,4 @@ SYSTEMS = {
 
 def prompt_hash():
     import hashlib
-    return hashlib.sha256((READ_PROMPT + "\n----\n" + UPDATE_PROMPT).encode()).hexdigest()
+    return hashlib.sha256("\n----\n".join([READ_PROMPT, UPDATE_PROMPT, KERNEL_UPDATE_PROMPT, GEN_SUFFIX]).encode()).hexdigest()
