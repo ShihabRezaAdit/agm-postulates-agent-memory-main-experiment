@@ -79,6 +79,8 @@ summed log-probability after the prompt; the length-normalised winner is stored 
   reasoner's answer; llm/analyze_diag_reader.py reports accuracy and rebuilds the flags (job
   slurm/diag_reader_qwen3_8b.slurm). Read mode "letter" (lettered options, answer = most probable letter token) is
   prepared for comparison; the main reading stays "score".
+- Second reader diagnosis (six variants, selection rule): llm/diag_reader_variants.py, llm/analyze_reader_variants.py,
+  slurm/diag_reader_variants.slurm. Submit every job with GIT_COMMIT (and GIT_DIRTY) exported from the login node.
 
 ## Job arrays (real-model runs on ARCC2)
 One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks cover all

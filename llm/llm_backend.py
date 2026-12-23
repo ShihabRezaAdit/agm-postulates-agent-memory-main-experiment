@@ -92,14 +92,54 @@ _PLAIN_TAIL = "Options: {opts}\nReply with exactly one option."
 LETTER_TAIL = "Options:\n{opts}\nReply with the letter of exactly one option."
 
 
-def to_letter_prompt(prompt, options):
+def to_letter_prompt(prompt, options, shown=None):
     """The READ_PROMPT text of `prompt` with its options shown as lettered lines ("A. Paris") and the last line
-    asking for the letter; everything before the options is unchanged. Stops if the prompt is not a READ_PROMPT."""
+    asking for the letter; everything before the options is unchanged. `shown` (default: `options`) is the order in
+    which the options are lettered (for the letter-position check). Stops if the prompt is not a READ_PROMPT."""
     tail = _PLAIN_TAIL.format(opts=", ".join(options))
     if not prompt.endswith(tail):
         raise ValueError("not a READ_PROMPT with these options")
-    lines = "\n".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(options))
+    shown = list(options) if shown is None else list(shown)
+    if sorted(shown) != sorted(options):
+        raise ValueError("shown must be a reordering of the options")
+    lines = "\n".join(f"{LETTERS[i]}. {o}" for i, o in enumerate(shown))
     return prompt[: -len(tail)] + LETTER_TAIL.format(opts=lines)
+
+
+# Reader variants for the second reader diagnosis (decided by the PM on 23 December 2026, debugging seeds only, before
+# any test output; the main reading stays READ_PROMPT with summed option scores until a variant is chosen by the rule
+# recorded in the decisions log). The rule line joins the Rules list; the worked example (an invented person who
+# is not among the generated names) follows the Rules list. Neither changes the memories, the question or the options.
+READ_RULE = "- If the memories and rules do not determine the answer, choose unknown. Do not guess."
+READ_EXAMPLE = ('Example with an invented person who is not one of the people below: if the only memory were '
+                '"[t=1.000] Pat lives in Lima.", the answer to "Which country does Pat reside in?" would be Peru, because '
+                'the rules determine it, and the answer to "What diet does Pat follow?" would be unknown, because nothing '
+                'determines it.')
+# variant key -> (description, explicit rule, worked example, reading, number of changes from the current reader)
+READER_VARIANTS = {
+    "a": ("current prompt, summed option scores", False, False, "summed", 0),
+    "b": ("current prompt, lettered options", False, False, "letter", 1),
+    "c": ("prompt with the unknown rule, summed option scores", True, False, "summed", 1),
+    "d": ("prompt with the unknown rule, lettered options", True, False, "letter", 2),
+    "e": ("prompt with the unknown rule and a worked example, summed option scores", True, True, "summed", 2),
+    "f": ("prompt with the unknown rule and a worked example, lettered options", True, True, "letter", 3),
+}
+
+
+def variant_prompt(prompt, rule=False, example=False):
+    """A READ_PROMPT text with the unknown rule added as the last line of the Rules list and/or the worked example
+    after it; everything else unchanged."""
+    marker = "\nMemories:\n"
+    if prompt.count(marker) != 1 or not prompt.startswith("You answer questions"):
+        raise ValueError("not a READ_PROMPT")
+    head, rest = prompt.split(marker)
+    add = ("\n" + READ_RULE if rule else "") + ("\n" + READ_EXAMPLE if example else "")
+    return head + add + marker + rest
+
+
+def variants_hash():
+    import hashlib
+    return hashlib.sha256((READ_RULE + "\n" + READ_EXAMPLE).encode()).hexdigest()
 
 
 def letter_prompt_hash():

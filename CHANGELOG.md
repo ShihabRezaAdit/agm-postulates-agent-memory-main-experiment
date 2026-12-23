@@ -147,6 +147,38 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (second reader diagnosis: six reader variants and a fixed selection rule; commit provenance)
+
+- First reader diagnosis (job 4332571, `results_llm/diag_reader_seed2000/`): the main failure is a value guessed
+  where the exact answer is "unknown". PM decision (debugging seeds only, before any test output): one more
+  reader-variant diagnosis, then freeze the reader; the main reader is not switched yet.
+- `llm/llm_backend.py`: `READ_RULE` ("If the memories and rules do not determine the answer, choose unknown. Do not
+  guess.", added as the last line of the Rules list), `READ_EXAMPLE` (one worked example with an invented person,
+  Pat, not a generated name: a determined answer and an "unknown" answer), `variant_prompt`, `READER_VARIANTS`
+  (a-f: current / + rule / + rule and example, each summed or lettered, with the number of changes from the current
+  reader), `variants_hash`; `to_letter_prompt` takes a second display order (`shown`). READ_PROMPT and the main
+  reading are unchanged (prompt_hash unchanged).
+- `llm/diag_reader_variants.py` (new): seeds 2000 and 2001, KernelWrite with exact writes and the full-context agent;
+  every question and probe read with all six variants (lettered ones also with "unknown" first), logged with the
+  exact answer and every score.
+- `llm/analyze_reader_variants.py` (new): per variant and model, accuracy on KernelWrite with exact writes
+  (selection), full-context agent, probes and exact-unknown calls; letter-position changes; rebuilt violation
+  counts; the selection by the rule recorded in the internal plan's decisions log (best average over the two
+  models; within 1 point the fewest changes wins); provisional with one model.
+- Provenance: `run_llm.git_commit` reads GIT_COMMIT from the environment first (git is not available inside jobs:
+  "git: command not found"), and `git_provenance` also records the source and GIT_DIRTY (changed or untracked files
+  at submission); used by run_llm.py, the package check and the new diagnosis. Jobs are submitted with
+  `--export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l)`; the new job script
+  refuses to start without GIT_COMMIT. Main-run array scripts unchanged (they take the commit the same way when
+  submitted with these variables).
+- `slurm/diag_reader_variants.slurm` (new): gpu-a100, array of two tasks (Qwen3-8B, Llama-3.1-8B-Instruct), limit
+  3.5 hours, expected 1.5-2 hours per task; provisional selection per model at the end.
+- Tests: `llm/test_reader_variants.py` (mock; planted reader with hand-computed accuracies, letter-position changes
+  and selections with one and two models; rebuilt flags equal run_llm.py's rows; prompts; seed refusal; commit from
+  GIT_COMMIT) ALL PASS; test_diag_reader, test_reading, test_letter_reading, test_option_scoring ALL PASS.
+- Internal plan: one decisions-log row (selection rule fixed before the job), PDF regenerated; backup in
+  `previous/2026-12-23_before_reader_variants_decision/`.
+
 ## 23 December 2026 (reader diagnosis after the trial; lettered reading prepared, not switched on)
 
 - Trial outputs (jobs 4332439, 4332497, commit 2fbc0a4) copied to `results_llm/trial_after_fix/` and

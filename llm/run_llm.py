@@ -77,10 +77,25 @@ def versions():
 
 
 def git_commit():
+    """Commit of the code: GIT_COMMIT from the environment (recorded on the login node at submission, because git is
+    not available inside the jobs), else git itself, else None."""
+    env = os.environ.get("GIT_COMMIT", "").strip()
+    if env:
+        return env
     try:
         return subprocess.check_output(["git", "-C", HERE, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL).decode().strip()
     except Exception:
         return None
+
+
+def git_provenance():
+    """Commit, where it came from, and the number of changed or untracked files at submission (GIT_DIRTY, from
+    `git status --porcelain | wc -l` on the login node; None when not given)."""
+    src = "environment (login node)" if os.environ.get("GIT_COMMIT", "").strip() else "git in the job"
+    c = git_commit()
+    dirty = os.environ.get("GIT_DIRTY", "").strip()
+    return dict(git_commit=c, git_commit_source=src if c else "not available",
+                git_dirty_files=int(dirty) if dirty.isdigit() else None)
 
 
 def file_hash(p):
@@ -182,7 +197,7 @@ def main():
                 encoder_key=a.embedder, encoder_id=L.EMBEDDERS.get(a.embedder, (a.embedder, None))[0],
                 encoder_revision=L.EMBEDDERS.get(a.embedder, (None, None))[1], systems=names, seeds=seeds,
                 per_class=a.per_class, max_cases=a.max_cases, first_per_class=a.first_per_class, n_inert=a.n_inert, n_ent=8, p_told=0.6,
-                python_hash_seed=os.environ.get("PYTHONHASHSEED"), versions=versions(), git_commit=git_commit(),
+                python_hash_seed=os.environ.get("PYTHONHASHSEED"), versions=versions(), **git_provenance(),
                 prompt_sha256=L.prompt_hash(), code_sha256={f: file_hash(os.path.join(HERE, f)) for f in ("llm_backend.py", "run_llm.py")},
                 host=socket.gethostname(), slurm_job_id=os.environ.get("SLURM_JOB_ID"), gpu=gpu_name(),
                 start_utc=started.isoformat(), argv=sys.argv,
