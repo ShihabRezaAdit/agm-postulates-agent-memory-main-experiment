@@ -100,11 +100,16 @@ def cmd_read(a):
     if seeds and any(s < 2000 or 1000 <= s <= 1004 for s in seeds) and not a.test_seeds_ok:
         sys.exit("refused: rereading test seeds needs --test-seeds-ok (main runs, after the reader is frozen)")
     cases, reads = load_contexts(expand(a.contexts, "*.jsonl"), seeds, systems)
+    if a.max_cases:                  # smoke checks: only the first N (system, seed, case) groups in sorted order
+        keep = sorted(cases)[:a.max_cases]
+        cases, reads = {k: cases[k] for k in keep}, {k: reads[k] for k in keep}
     if not cases:
         sys.exit("no read contexts found")
-    models = {k[0] for k in cases}
-    if models != {a.model} and not a.allow_other_model:
-        sys.exit(f"refused: contexts written by {sorted(models)}, reading model {a.model} (use --allow-other-model)")
+    if not a.allow_other_model:      # a folder may hold several models' contexts: keep the reading model's
+        cases = {k: c for k, c in cases.items() if k[0] == a.model}
+        reads = {k: reads[k] for k in cases}
+        if not cases:
+            sys.exit(f"refused: no contexts written by {a.model} here (use --allow-other-model to read another model's)")
     if not a.test_seeds_ok and any(1000 <= k[3] <= 1004 for k in cases):
         sys.exit("refused: the contexts include test seeds; use --test-seeds-ok (main runs, after the reader is frozen)")
     os.makedirs(a.out, exist_ok=True)
@@ -183,10 +188,8 @@ def cmd_rows(a):
         sys.exit(f"variant {v} was not read in these files (read: {sorted(variants)})")
     reading = L.REREAD_VARIANTS[v][3]
     inline = {}
-    if a.inline_rows:
-        for p in expand([a.inline_rows], "rows_*.csv"):
-            if os.sep + "shards" + os.sep in p:
-                continue
+    if a.inline_rows:                # the merged rows of the run folder itself (not its subfolders or shards)
+        for p in sorted(glob.glob(os.path.join(a.inline_rows, "rows_*.csv"))):
             for r in csv.DictReader(open(p)):
                 inline[(r["model"], r["embedder"], r["system"], int(r["seed"]), int(r["case"]))] = r
     os.makedirs(a.out, exist_ok=True)
@@ -241,6 +244,7 @@ def main():
     r.add_argument("--seeds", default=None)
     r.add_argument("--systems", default=None)
     r.add_argument("--label", default=None)
+    r.add_argument("--max-cases", type=int, default=0, help="smoke checks: reread only the first N system-cases")
     r.add_argument("--allow-other-model", action="store_true")
     r.add_argument("--test-seeds-ok", action="store_true")
     w = sub.add_parser("rows")
@@ -250,6 +254,7 @@ def main():
     w.add_argument("--inline-rows", default=None)
     a = ap.parse_args()
     cmd_read(a) if a.cmd == "read" else cmd_rows(a)
+
 
 
 if __name__ == "__main__":

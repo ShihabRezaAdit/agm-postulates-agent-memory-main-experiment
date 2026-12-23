@@ -97,6 +97,11 @@ different P can be compared.
     sbatch --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/array_qwen3_8b_minilm.slurm
     sbatch --array=2 --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/array_qwen3_8b_minilm.slurm   # resume one task
     sacct -X -j <array job ID> --format=JobID,State,Elapsed        # all tasks COMPLETED before the merge
+Should and nice tiers (same submission form): slurm/array_mistral7b_minilm.slurm and slurm/array_phi4mini_minilm.slurm
+(after slurm/smoke_should_models.slurm), slurm/array_qwen3_8b_bge.slurm and slurm/array_llama31_8b_bge.slurm (merge with
+--embedder bge-small --systems AppendRAG,Mem0-style), slurm/array_qwen3_14b_minilm.slurm (merge with --seeds 2). After the
+reader is frozen: slurm/reread_main.slurm per model (MODEL, VARIANT), then reread.py rows and table6 (header of the script).
+Environment lock: requirements-gpu.lock.txt (written on ARCC2, copied to the laptop by scp and committed).
     module load python/3.11.11 && source /N/lustre/project/proj-606/rezamb/venv169/bin/activate
     python llm/merge_shards.py --tag main --model qwen3-8b --embedder minilm --seed-start 1000 --seeds 5
     python llm/table6.py --tag main                                # after both models are merged

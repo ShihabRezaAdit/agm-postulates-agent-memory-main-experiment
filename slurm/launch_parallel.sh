@@ -11,13 +11,16 @@
 # Optional: PER_CLASS (6), P (1), G (number of visible GPUs), TASKS (1), TASK_INDEX (SLURM_ARRAY_TASK_ID or 0),
 #           MERGE (1 if TASKS=1, else 0), SYSTEMS (all), STAGGER (seconds between process starts, 0),
 #           THREADS (OpenMP threads per process; default SLURM_CPUS_PER_TASK / processes, at least 1),
-#           SAVE_CONTEXTS (1: run_llm.py --save-contexts, every read context saved for rereading; default 0)
+#           SAVE_CONTEXTS (1: run_llm.py --save-contexts, every read context saved for rereading; default 0),
+#           ENC_LABELS (encoder labels this run writes, for the timing record; default "<EMBEDDER>,none"; set it to
+#           "<EMBEDDER>" when SYSTEMS lists only encoder-dependent systems, as the bge-small arrays do)
 # Every process logs to logs/<job>-<model>-<encoder>/; finished rows are kept and never rerun on resubmission.
 # After the shards finish, llm/task_timing.py records the measured seconds per call of this task's calls.
 set -euo pipefail
 : "${MODEL:?}" "${EMBEDDER:?}" "${MODE:?}" "${SEED_START:?}" "${SEEDS:?}" "${TAG:?}"
 PER_CLASS="${PER_CLASS:-6}"; P="${P:-1}"; SYSTEMS="${SYSTEMS:-all}"; STAGGER="${STAGGER:-0}"
 EXTRA=(); [ "${SAVE_CONTEXTS:-0}" = 1 ] && EXTRA+=(--save-contexts)
+ENC_LABELS="${ENC_LABELS:-${EMBEDDER},none}"
 TASKS="${TASKS:-1}"; TASK_INDEX="${TASK_INDEX:-${SLURM_ARRAY_TASK_ID:-0}}"
 if [ "${TASKS}" = 1 ]; then MERGE="${MERGE:-1}"; else MERGE="${MERGE:-0}"; fi
 if [ "${TASK_INDEX}" -lt 0 ] || [ "${TASK_INDEX}" -ge "${TASKS}" ]; then
@@ -43,7 +46,7 @@ SHARDLIST="$(IFS=,; echo "${MINE[*]}")"
 echo "launch: model ${MODEL}, encoder ${EMBEDDER}, mode ${MODE}, seeds ${SEED_START}+${SEEDS}, per class ${PER_CLASS};" \
      "task ${TASK_INDEX} of ${TASKS}, G ${G} (GPUs ${GPUS[*]:0:${G}}), P ${P}: shards ${SHARDLIST} of ${N}, ${THREADS} thread(s) each, logs ${LOGDIR}"
 SNAP="${LOGDIR}/timing_snapshot.json"
-python llm/task_timing.py snapshot --tag "${TAG}" --model "${MODEL}" --shards "${SHARDLIST}" --of "${N}" --file "${SNAP}"
+python llm/task_timing.py snapshot --tag "${TAG}" --model "${MODEL}" --shards "${SHARDLIST}" --of "${N}" --file "${SNAP}" --encoders "${ENC_LABELS}"
 T0=$(date +%s)
 pids=()
 for ((i = 0; i < NP; i++)); do
@@ -65,7 +68,7 @@ done
 T1=$(date +%s)
 for k in "${MINE[@]}"; do tail -n 1 "${LOGDIR}/shard${k}of${N}.log"; done
 python llm/task_timing.py report --tag "${TAG}" --model "${MODEL}" --shards "${SHARDLIST}" --of "${N}" --file "${SNAP}" \
-  --processes "$((NP / G))" --start "${T0}" --end "${T1}"
+  --processes "$((NP / G))" --start "${T0}" --end "${T1}" --encoders "${ENC_LABELS}"
 if [ "${fail}" != 0 ]; then
   echo "at least one shard failed; resubmit to resume (finished rows are kept)" >&2; exit 1
 fi

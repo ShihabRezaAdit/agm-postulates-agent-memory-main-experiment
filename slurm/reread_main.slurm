@@ -1,0 +1,41 @@
+#!/bin/bash
+# Reread of the test-seed read contexts of one model with the FROZEN reader (run after the reader is frozen by the
+# selection of 23 December 2026 and after this model's run is complete and merged). Array task = one test seed.
+# Required at submission: MODEL (e.g. qwen3-8b) and VARIANT (the frozen reader's key in llm_backend.REREAD_VARIANTS).
+# If the frozen reader is variant a (the current reader), no reread is needed: the inline rows are its rows.
+# Reads every contexts file of MODEL in results_llm/${TAG}/shards (all encoder labels: minilm, none, bge-small).
+# Expected time per seed task (42 cases x up to 150 reads = 6,300 reads): summed variants about 1 hour, order-averaged
+# lettered variants about 3.5 hours (four passes per read), at about 0.5 s per pass on an H200 (A100 diagnosis: 0.74 s);
+# limit 6 hours. Seeds: 1000-1004 (Qwen3-14B: --array=0-1, seeds 1000-1001).
+#   sbatch --export=ALL,MODEL=qwen3-8b,VARIANT=<key>,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/reread_main.slurm
+# After all tasks, on the login node (CPU, minutes):
+#   python llm/reread.py rows --reread results_llm/main/reread_<VARIANT> --variant <VARIANT> \
+#       --out results_llm/main/rows_reread_<VARIANT> --inline-rows results_llm/main
+#   python llm/table6.py --tag main/rows_reread_<VARIANT>
+#SBATCH --job-name=agm-reread-main
+#SBATCH --account=proj-606
+#SBATCH --partition=gpu-h200
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=48G
+#SBATCH --time=06:00:00
+#SBATCH --array=0-4
+#SBATCH --export=ALL
+#SBATCH --output=logs/%x-%A_%a.out
+#SBATCH --error=logs/%x-%A_%a.err
+
+set -euo pipefail
+cd "${SLURM_SUBMIT_DIR}"
+if [ -z "${GIT_COMMIT:-}" ]; then
+  echo "GIT_COMMIT is not set: submit with --export=ALL,MODEL=...,VARIANT=...,GIT_COMMIT=\$(git rev-parse HEAD),GIT_DIRTY=\$(git status --porcelain | wc -l)" >&2
+  exit 2
+fi
+: "${MODEL:?set MODEL at submission}" "${VARIANT:?set VARIANT (the frozen reader) at submission}"
+source slurm/common_env.sh
+TAG="${TAG:-main}"
+SEED=$((1000 + ${SLURM_ARRAY_TASK_ID:-0}))
+echo "model ${MODEL}, frozen reader ${VARIANT}, seed ${SEED}; commit ${GIT_COMMIT} (changed files at submission: ${GIT_DIRTY:-unknown})"
+nvidia-smi --query-gpu=name,memory.total --format=csv
+python llm/reread.py read --contexts "results_llm/${TAG}/shards" --model "${MODEL}" --variants "${VARIANT}" --seeds "${SEED}" \
+  --test-seeds-ok --label "seed${SEED}" --out "results_llm/${TAG}/reread_${VARIANT}"
+echo "end $(date -u +%FT%TZ)"

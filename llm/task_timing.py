@@ -16,10 +16,16 @@ import argparse, csv, glob, json, os, socket, statistics as st, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+ENCODERS = None      # encoder labels to count (None: all); set by --encoders
+
+
 def files(outdir, model, shards, of, prefix):
     out = []
     for k in shards:
-        out += sorted(glob.glob(os.path.join(outdir, "shards", f"{prefix}_{model}_*_seed*.shard{k}of{of}.csv")))
+        for p in sorted(glob.glob(os.path.join(outdir, "shards", f"{prefix}_{model}_*_seed*.shard{k}of{of}.csv"))):
+            enc = os.path.basename(p)[len(f"{prefix}_{model}_"):].rsplit("_seed", 1)[0]
+            if ENCODERS is None or enc in ENCODERS:
+                out.append(p)
     return out
 
 
@@ -42,7 +48,11 @@ def main():
     ap.add_argument("--processes", type=int, default=0, help="processes on this task's GPU (P)")
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--end", type=float, default=0.0)
+    ap.add_argument("--encoders", default=None, help="comma-separated encoder labels of this run's files (e.g. minilm,none or "
+                    "bge-small), so that another run of the same model in the same tag is not counted; default: all")
     a = ap.parse_args()
+    global ENCODERS
+    ENCODERS = set(a.encoders.split(",")) if a.encoders else None
     outdir = os.path.abspath(os.path.join(a.out, a.tag))
     shards = [int(x) for x in a.shards.split(",") if x != ""]
     if a.mode == "snapshot":

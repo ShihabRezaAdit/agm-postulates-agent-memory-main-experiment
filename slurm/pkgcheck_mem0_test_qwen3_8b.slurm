@@ -6,10 +6,13 @@
 # skips cases already complete. Summary after all tasks: python llm/package_check_summary.py --tag pkgcheck_mem0_test_qwen3_8b --expected-cases 20
 # Time limit per task: 5 cases x 567 calls x 8.2 s = 6.5 h; x 1.5 = 9.7 h; + 0.5 h = 10.2 h; + 1 h for the unmeasured
 # package replies -> 12 h (to be revised from the debugging run's timing).
-#   sbatch slurm/pkgcheck_mem0_test_qwen3_8b.slurm             (gpu-h200)
-#   sbatch --partition=gpu-a100 slurm/pkgcheck_mem0_test_qwen3_8b.slurm
 # Offline: telemetry off, Hugging Face offline, network guard (llm/package_check_mem0.py); needs mem0ai 1.0.0 in the
 # venv (requirements-package-check.txt) and the model and encoder in the Hugging Face cache.
+# Updated 23 December 2026: gpu-h200 only (user decision); refuses to start without GIT_COMMIT (recorded in the
+# provenance through run_llm.git_commit). The package check reads no answers (it compares write events), so it
+# has no read contexts to save. mem0ai 1.0.0 is installed in venv169 on ARCC2.
+# Submit from the repository on the login node:
+#   sbatch --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/pkgcheck_mem0_test_qwen3_8b.slurm
 #SBATCH --job-name=agm-pkgcheck-mem0-test
 #SBATCH --account=proj-606
 #SBATCH --partition=gpu-h200
@@ -24,6 +27,11 @@
 
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR}"
+if [ -z "${GIT_COMMIT:-}" ]; then
+  echo "GIT_COMMIT is not set: submit with --export=ALL,GIT_COMMIT=\$(git rev-parse HEAD),GIT_DIRTY=\$(git status --porcelain | wc -l)" >&2
+  exit 2
+fi
+echo "commit ${GIT_COMMIT} (changed or untracked files at submission: ${GIT_DIRTY:-unknown})"
 source slurm/common_env.sh
 python -c "import importlib.metadata as m; v = m.version('mem0ai'); assert v == '1.0.0', 'mem0ai ' + v + ' installed, the plan fixes 1.0.0'; print('mem0ai', v)"
 nvidia-smi --query-gpu=name,memory.total --format=csv

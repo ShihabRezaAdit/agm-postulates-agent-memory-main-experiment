@@ -147,6 +147,37 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (should and nice tiers prepared, not submitted; reread of the main runs prepared)
+
+- Main runs submitted by the user at 954032c (Qwen3-8B and Llama-3.1-8B arrays on gpu-h200), reader reread on
+  gpu-a100. The user made the should and nice tiers required. Account cap: 10 GPUs at once across all types.
+- New array scripts (gpu-h200, contexts saved, refuse to start without GIT_COMMIT): `slurm/array_mistral7b_minilm.slurm`,
+  `slurm/array_phi4mini_minilm.slurm` (five systems, 210 cases, TASKS=4, P=2, --time 2-08:00:00 from the Qwen3-8B
+  trial timing, no own timing yet), `slurm/array_qwen3_8b_bge.slurm`, `slurm/array_llama31_8b_bge.slurm`
+  (bge-small-en-v1.5, only Append-only RAG and Mem0-style; the encoder-independent rows are reused under the label
+  none; c = 1,837.3 s, --time 1-18:00:00), `slurm/array_qwen3_14b_minilm.slurm` (84 cases on seeds 1000-1001 as the
+  plan fixes; c scaled to 4,403 s; --time 1-17:00:00; P=2 fits one H200: about 59 GB of float16 weights).
+- `slurm/smoke_should_models.slurm` (new): Mistral-7B and Phi-4-mini on debugging seed 2002, 2 cases, all systems,
+  then the trial check and a reread of one case with all twelve variants; runs `llm/check_model_reader.py` first.
+  MODEL, EMBEDDER and SYSTEMS at submission make it the smoke job of any new model or encoder (Qwen3-14B, bge-small).
+  Later tiers are queued early with `sbatch --nice=100` (should) and `--nice=200` (nice); the must tier has no nice.
+- `llm/check_model_reader.py` (new): tokenizer-only checks per model: prompts are one user turn (no system role is
+  used anywhere, so Mistral's template needs nothing special), letters A-E single tokens, letter forms after
+  "Answer:", every option a clean continuation after "Answer:", the chat-template report. Test on toy tokenizers:
+  `llm/test_check_model_reader.py` ALL PASS.
+- `slurm/reread_main.slurm` (new): reread of one model's test-seed contexts with the frozen reader (array over
+  seeds; MODEL and VARIANT at submission), then `reread.py rows` and table6 on the login node.
+- `llm/reread.py`: `--max-cases` (smoke checks); a contexts folder may hold several models (the reading model's are
+  kept); inline rows taken only from the run folder itself (not its subfolders).
+- `llm/task_timing.py` and `slurm/launch_parallel.sh`: `--encoders` / ENC_LABELS so that a bge-small run and a
+  minilm run of the same model in the same tag keep separate timing records.
+- `slurm/robust_generation_qwen3_8b.slurm`: gpu-h200 only, contexts saved, GIT_COMMIT required.
+  `slurm/pkgcheck_mem0_debug_qwen3_8b.slurm`, `slurm/pkgcheck_mem0_test_qwen3_8b.slurm`: gpu-h200 only, GIT_COMMIT
+  required; the debug job runs `llm/test_package_check.py` first (mem0ai 1.0.0 now in venv169). The package check
+  reads no answers, so it has no read contexts.
+- Tests: test_reread, test_array, test_trial_check ALL PASS (mock); sharded reread of a launch_parallel run
+  reproduces the merged rows.
+
 ## 23 December 2026 (writing and reading decoupled; reread with admissibility conditions; main-run arrays filled)
 
 - Second reader diagnosis (`results_llm/diag_variants/`): the fixed rule picked variant f, which fails validity checks
