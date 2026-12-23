@@ -27,6 +27,9 @@ with an exact reasoner or an open language model as backend.
     bash run_all.sh                      # or one experiment at a time: python3 run_suite.py main --part=0/2
 Outputs go to `results_repro/` (or `$AGM_RESULTS`). Every entry point fixes `PYTHONHASHSEED=0` itself, so a
 given Python version reproduces the same cases.
+Each exact-reasoner CSV has a `covered` column (every kernel inside the write window) and a `kernel_outside_window`
+column (some kernel entirely outside it, the quantity of the bounded-window statement); `test_window_flag.py` tests
+both, and `compare_result_folders.py <old> <new>` compares two result folders row by row.
 
 ## Real-model runs (GPU)
     pip install -r requirements-gpu.txt

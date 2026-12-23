@@ -204,3 +204,24 @@ Decisions (PM, delegated by the user):
   `llm/test_package_check.py` adds fact matching and planted malformed replies.
 - `slurm/trial_qwen3_8b.slurm`: `SYSTEMS` selects systems (default all).
 
+
+## 23 December 2026 (write-window flag for the bounded-window statement; exact-reasoner suite rerun)
+- `run_suite.py`: new function `window_flags` and new last column `kernel_outside_window` in every exact-reasoner
+  CSV: True when some kernel of the store (for the input) lies entirely outside the write window (disjoint from it),
+  for the systems that record a write window (Mem0-style and its variants, KernelWrite); empty for the others,
+  like `covered`. This is the quantity of the bounded-window statement (any decider: such a write cannot both accept
+  the input and leave the store consistent); `covered` (every kernel inside the window) is a different quantity.
+  Requested by the proof audit (Paper/proof_audit/Proof_Audit.md, result 6). No other column, generator, system or
+  check changed; the real-model code (llm/) does not use run_suite.py.
+- `test_window_flag.py` (new): unit cases including a kernel only partly outside the window; a planted wrong
+  definition is caught; generated cases (seeds 3000-3001) through eval_case: KernelWrite never flags, a flagged
+  write always fails success or consistency, never together with full coverage; systems without a window give None.
+  ALL PASS on the laptop.
+- `compare_result_folders.py` (new): row-by-row comparison of two result folders by key, plus summary, diagnostic
+  and tables.
+- Rerun of the whole exact-reasoner suite on the laptop into `results_repro_v3/` (Python 3.10.12, PYTHONHASHSEED=0,
+  4 workers; test_logic and test_case_determinism passed first; per-part times in `results_repro_v3/runtime.log`;
+  sum of wall times 1,689 s including diagnostic and analysis, about 28 min). Compared with `results_repro_v2/`: every shared value of every CSV
+  identical (9 files, 196,552 rows, keys matched one to one), diagnostic.json and all five tables byte-identical;
+  summary.json differs only in the 15th-16th significant digit of three `shown` means (row order of the merged
+  parts differs: 3 parts of main instead of 2). `results_repro_v2/` is unchanged.

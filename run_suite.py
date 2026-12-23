@@ -21,6 +21,20 @@ def emb(name):
     return _EMB[name]
 
 
+def window_flags(full_k, ids, window_ids):
+    """Two flags of a write against the kernels of the store before it (full_k: kernels as index sets over the
+    store's formula-bearing notes; ids: their note ids; window_ids: ids of the notes in the write window).
+    covered: every kernel lies inside the window (kernel coverage).
+    kernel_outside_window: some kernel lies entirely outside the window (disjoint from it). This is the quantity of
+    the bounded-window statement: such a write cannot both accept the input and leave the store consistent, so the
+    share of these cases is a lower bound on the share in which success or consistency fails, for any decider.
+    An empty kernel (an input inconsistent with R; never generated) counts as outside."""
+    w = set(window_ids)
+    covered = all(all(ids[i] in w for i in k) for k in full_k)
+    outside = any(not any(ids[i] in w for i in k) for k in full_k)
+    return covered, outside
+
+
 def eval_case(case, systems):
     rows = []
     for s in systems:
@@ -33,11 +47,10 @@ def eval_case(case, systems):
         s2 = s.copy(); s2.write(case["msg_psi"])
         s3 = s.copy(); s3.write(case["msg_conj"])
         s4 = s.copy(); s4.write(case["msg_conj_r"])
-        covered = None
+        covered = outside = None
         if isinstance(s1, Mem0AUD) and hasattr(s1, "last_w"):
             ids = [n.id for n in s.notes if n.f.parts]
-            w = set(s1.last_w)
-            covered = all(all(ids[i] in w for i in k) for k in full_k)
+            covered, outside = window_flags(full_k, ids, s1.last_w)
         for lvl in ("query", "store"):
             rd = (lambda x: x.readout_query()) if lvl == "query" else (lambda x: x.readout_store())
             K0, K1, K2, K3, K4 = K[lvl], rd(s1), rd(s2), rd(s3), rd(s4)
@@ -51,14 +64,14 @@ def eval_case(case, systems):
                 r["lost"] = r["lost_outside_kernel"] = r["mhs"] = None
             r.update(system=s.name, level=lvl, case=case["id"], seed=case["seed"], cls=case["cls"],
                      ext_kind=case["ext_kind"], n_store=len(s.notes), shown=s.shown / max(1, s.writes),
-                     n_kernels=len(full_k), covered=covered)
+                     n_kernels=len(full_k), covered=covered, kernel_outside_window=outside)
             rows.append(r)
     return rows
 
 
 FIELDS = ["exp", "cfg", "system", "level", "seed", "case", "cls", "ext_kind", "pre_consistent", "success", "consistency",
           "inclusion", "vacuity", "relevance", "extensionality", "ext_order", "superexpansion", "subexpansion",
-          "lost", "lost_outside_kernel", "mhs", "n_store", "shown", "n_kernels", "covered"]
+          "lost", "lost_outside_kernel", "mhs", "n_store", "shown", "n_kernels", "covered", "kernel_outside_window"]
 
 
 def job(args):
