@@ -67,3 +67,18 @@ different P can be compared.
 The merge is a command run on the login node (a few seconds, no GPU), not a dependent job.
 
 Changes from the starting code are listed in `CHANGELOG.md`.
+
+## Check against the released mem0ai package
+    python llm/test_package_check.py --out /tmp/pkgcheck_tests          # mock, offline
+    sbatch slurm/pkgcheck_mem0_debug_qwen3_8b.slurm                     # Qwen3-8B, debugging seed 2003, 2 cases
+    sbatch slurm/pkgcheck_mem0_test_qwen3_8b.slurm                      # Qwen3-8B, test subset, array of 4 tasks
+    python llm/package_check_summary.py --tag <tag> --expected-cases <n>
+Needs `pip install -r requirements-package-check.txt` (mem0ai 1.0.0). Runs offline (telemetry off, Hugging Face
+offline, network guard). Output folders need file deletion (SQLite journals of the package's stores).
+
+## Naturalness check of generated messages
+    python naturalness/make_workbook.py            # results_naturalness/: two rater workbooks, instructions, key
+    python naturalness/import_ratings.py --a <filled A> --b <filled B>
+    python naturalness/analyze_ratings.py
+    python naturalness/test_naturalness.py         # fake filled sheets in a temporary folder, deleted afterwards
+

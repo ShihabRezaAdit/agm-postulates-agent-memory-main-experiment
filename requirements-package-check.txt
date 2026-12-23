@@ -1,0 +1,4 @@
+# Check against the released mem0ai package (internal plan: mem0ai 1.0.0). Install into the real-model venv only
+# after a dry run shows that it does not change torch, transformers or sentence-transformers:
+#   pip install --dry-run -r requirements-package-check.txt
+mem0ai==1.0.0

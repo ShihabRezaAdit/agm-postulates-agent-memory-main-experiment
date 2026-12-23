@@ -147,3 +147,31 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (check against the released mem0ai package; naturalness workbook)
+- `llm/package_check_mem0.py` (new): feeds the history and test input of each case, message by message, to the
+  released mem0ai 1.0.0 (`Memory.add`, infer=True: its own fact-extraction and update prompts and control flow,
+  unchanged) and to the project's Mem0-style store (`llm_backend.LLMMem0`, as in the real-model runs). After each
+  message the write events of both are read off the stores (ADD, UPDATE, DELETE; NONE = no change), each named by
+  the message that created the memory it touches; a message agrees when both sides produce the same events. Same
+  model on both sides through one OpenAI-compatible endpoint (in-process on 127.0.0.1 by default, serving the
+  project's model wrapper with thinking off and greedy decoding; `--llm-url` for an external local server); same
+  encoder on both sides (the package's embedder replaced by an adapter to the shared encoder); local Qdrant folder
+  per case. Offline: `MEM0_TELEMETRY=False` (the package sends PostHog telemetry by default), `MEM0_DIR` in the
+  output folder, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, dummy API key, and `llm/net_guard.py` (new), which
+  refuses and counts every connection to a host other than this machine. Debug seeds 2000+ and test seeds 1000-1004
+  are guarded as in run_llm.py; sharding by case; a resubmission skips complete cases.
+- `llm/package_check_summary.py` (new): agreement (share of messages with identical events), test inputs alone,
+  event counts per side, disagreements by type, a sample, and the 90% naming rule.
+- `llm/test_package_check.py` (new): mock tests (offline settings, guard, two full cases, planted disagreement,
+  resume, sharding, event extraction).
+- `slurm/pkgcheck_mem0_debug_qwen3_8b.slurm`, `slurm/pkgcheck_mem0_test_qwen3_8b.slurm` (new, not submitted).
+- `requirements-package-check.txt` (new): mem0ai==1.0.0.
+- `naturalness/make_workbook.py`, `import_ratings.py`, `analyze_ratings.py`, `test_naturalness.py` (new): the
+  naturalness and clarity check as fixed in the internal plan's decisions log (100 messages at random from all
+  generated messages that state facts, test cases, all attributes, two blinded raters, Clear yes/no/unclear and
+  Natural natural/acceptable/awkward, optional note); sampling seed 20261222; one random message of each kind first
+  so that the rare rule-equivalent restatements appear; import stops on missing, unknown or changed values;
+  analysis: distributions, raw agreement, Cohen's kappa (Clear) and linearly weighted kappa (Natural) with bootstrap
+  intervals, flagged messages listed. Workbook, key and ratings go to `results_naturalness/` (git-ignored).
+- `requirements-cpu.txt`: openpyxl==3.1.5. `.gitignore`: `results_naturalness/`.
+

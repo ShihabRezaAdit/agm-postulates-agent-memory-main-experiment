@@ -2,6 +2,8 @@
 results/
 results_repro*/
 results_llm/
+# naturalness workbook, key and ratings (sent to raters directly; never committed)
+results_naturalness/
 logs/
 *.log
 *.csv
