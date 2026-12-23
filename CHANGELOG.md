@@ -147,6 +147,51 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (A-Mem package check and MEME benchmark transfer implemented; not submitted)
+
+- PM decisions on the specification: A-Mem check approved (commit ceffb860f0712bbae97b184d440df62bc910ca8d, MIT
+  licence, own venv and lock file, test seed 1000 first 20 cases, debugging seed 2003 2 cases, Qwen3-8B,
+  all-MiniLM-L6-v2; real name only with >= 90% agreement on content events AND >= 90% on link decisions; neighbour
+  tag/context rewrites and retrieval overlap reported separately; the released neighbour-selection quirk kept and
+  reported). Letta check not run before 2 January (no tool-call server): Letta-style keeps its "-style" name. MEME
+  transfer approved (revision 7d02962893e7274cd76405b537516ecb824dfc9f, CC BY 4.0, 100 episodes, no filler; Qwen3-8B
+  first, Llama-3.1-8B if time allows; Mem0-style receives each message text as its fact; KernelWrite with exact writes
+  and the exact reasoner not applied; question template and value strings frozen before any MEME run).
+- `llm/package_check_amem.py`, `llm/package_check_amem_summary.py`, `llm/test_package_check_amem.py` (new): the A-Mem
+  check (package through OPENAI_BASE_URL to the in-process endpoint, Chroma embedding function replaced by an adapter
+  around the project encoder, installed commit checked from direct_url.json; links resolved from ids, positions or
+  "memory index: n"; content and link agreement per message; rewrites, rewrites outside the retrieved neighbours,
+  evolution calls, malformed replies, unresolved links, retrieval overlap per case). Tests ALL PASS in a container
+  with the package installed from the pinned commit (pinned-commit check, planted dropped links and rewrites, naming
+  rule on planted rates, summary equal to a direct count).
+- `requirements-amem.txt` (new): the package at the pinned commit plus chromadb 1.5.9 and its other dependencies, installed
+  with the main lock file as constraint (build commands in the file; lock file requirements-amem.lock.txt from pip
+  freeze on ARCC2).
+- `slurm/pkgcheck_amem_debug_qwen3_8b.slurm`, `slurm/pkgcheck_amem_test_qwen3_8b.slurm` (new): gpu-h200, venv169amem,
+  GIT_COMMIT required; the debugging job runs the tests first; the test array (4 x 5 cases) is gated by afterok on it;
+  both submitted with --nice=100 (PM decision for A-Mem; MEME uses --nice=200).
+- `llm/meme_constants.py` (new): MEME's per-entity question templates, NULL_VALUES and value pools, read with ast from
+  MEME's reference code (MIT licence, commit c34f44b; source file hashes recorded).
+- `llm/meme_build_questions.py` (new): builds the frozen question set from meme_nofiller.json (SHA-256 checked): per
+  episode a root-entity question (MEME's template; options before, after, unknown; gold after), MEME's post-change
+  Cascade questions (options before, declared replacement, unknown; gold replacement) and Absence questions (options
+  before, the first unused pool value, unknown; gold unknown), with the rule expectations; flags questions with a MEME
+  "none" value, the same value before and after, or a value not verbatim in the user turns; stops unless the counts
+  checked beforehand hold (100 episodes, 164 Cascade, 120 Absence, 648 value strings, 645 verbatim in the user turns,
+  the three others MEME "none" values, one Cascade question with the same value before and after); never overwrites.
+- `llm/meme_transfer.py` (new): `run` (four systems, user turns as messages, frozen questions, read contexts saved,
+  resume, shards), `reread` (any reader variant on the saved contexts), `summary` (root, Cascade and Absence accuracy,
+  rule agreement from each system's own root answer, answers differing from the full-context agent and errors the
+  full-context agent does not make; episode bootstrap 95% intervals; flagged questions out of the headline rates and
+  in a second set of rates). Reading prompt: the main study's with MEME wording and no world rules; KernelWrite prompt:
+  the main study's with a MEME Rules line.
+- `llm/test_meme_transfer.py` (new): synthetic data in MEME's schema, mock model: ALL PASS (building and flags, refusals,
+  every system, resume, shards, reread variant a reproduces the inline answers and all twelve variants run, planted
+  rule-agreement cases, summary equal to a direct count).
+- `slurm/meme_smoke.slurm`, `slurm/meme_array.slurm` (4 tasks, afterok on the smoke job), `slurm/meme_reread.slurm`
+  (VARIANT required): gpu-h200, GIT_COMMIT required, --nice=200, contexts saved.
+- `.gitignore`: `meme_frozen/*.json` is committed (frozen question set). README sections for both checks.
+
 ## 23 December 2026 (should and nice tiers prepared, not submitted; reread of the main runs prepared)
 
 - Main runs submitted by the user at 954032c (Qwen3-8B and Llama-3.1-8B arrays on gpu-h200), reader reread on

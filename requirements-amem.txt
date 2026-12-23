@@ -1,0 +1,19 @@
+# A-Mem package check only (PM decision, 23 December 2026): the released A-Mem package at the commit fixed in the
+# internal plan (agiresearch/A-mem, MIT licence), in its OWN venv (it pulls chromadb, whose protobuf conflicts with
+# mem0ai 1.0.0 in venv169). Build on the ARCC2 login node:
+#   module load python/3.11.11
+#   python -m venv /N/lustre/project/proj-606/rezamb/venv169amem
+#   source /N/lustre/project/proj-606/rezamb/venv169amem/bin/activate
+#   pip install -r requirements-gpu.lock.txt
+#   pip install -r requirements-amem.txt -c requirements-gpu.lock.txt
+#   pip check && pip freeze > requirements-amem.lock.txt
+# The constraint file keeps torch, transformers, sentence-transformers and every other locked package at the main
+# study's versions; pip stops if A-Mem needs another version of one of them (then stop and report).
+# Jobs use it with VENV=/N/lustre/project/proj-606/rezamb/venv169amem (slurm/common_env.sh).
+agentic-memory @ git+https://github.com/agiresearch/A-mem@ceffb860f0712bbae97b184d440df62bc910ca8d
+chromadb==1.5.9
+rank_bm25>=0.2.2
+nltk>=3.8.1
+litellm>=1.16.11
+scikit-learn>=1.3.2
+openai>=1.3.7

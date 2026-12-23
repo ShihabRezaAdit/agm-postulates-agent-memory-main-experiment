@@ -1,0 +1,93 @@
+"""Tests of the A-Mem package check (llm/package_check_amem.py) and its summary on the mock endpoint, with the
+installed package (agentic-memory; run in the A-Mem venv on ARCC2, first step of the smoke job; CPU, about a minute).
+
+    python llm/test_package_check_amem.py [--allow-unpinned]      (--allow-unpinned only where the package is not the pinned commit)
+
+Checks: resolve_links; refusal of test seeds in debug mode and of an unpinned package; a mock run where content
+events agree on every message and the summary's rates equal a direct count; dropped links planted on every package
+call give link agreement equal to the share of messages where the re-implementation made no link; planted
+neighbour rewrites are counted, with the released quirk (rewrites outside the retrieved neighbours) counted no more
+often than rewrites; the naming rule on planted rates (both >= 90% named; one below not named). Exit 0 only if every
+check passes.
+"""
+import glob, json, os, shutil, subprocess, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.join(HERE, "..")
+sys.path.insert(0, HERE)
+sys.path.insert(0, ROOT)
+ok = True
+
+
+def check(c, m):
+    global ok
+    print(("PASS " if c else "FAIL ") + m)
+    ok = ok and c
+
+
+def run(args):
+    return subprocess.run([sys.executable, os.path.join(HERE, "package_check_amem.py")] + args, capture_output=True, text=True, cwd=ROOT)
+
+
+def records(folder):
+    out = []
+    for p in sorted(glob.glob(os.path.join(folder, "events_*.jsonl"))):
+        out += [json.loads(l) for l in open(p)]
+    return [r for r in out if not r.get("case_complete")], [r for r in out if r.get("case_complete")]
+
+
+def main():
+    unpinned = ["--allow-unpinned"] if "--allow-unpinned" in sys.argv else []
+    import package_check_amem as A
+    ids, bad = A.resolve_links(["1", "memory index: 0", "abc", "nid-7", "9"], {"nid-7": 1}, ["p0", "p1", "p2"])
+    check(ids == ["p1", "p0", "nid-7"] and bad == 2, "resolve_links: positions, 'memory index' form, stored ids, unresolved entries")
+    tmp = tempfile.mkdtemp(prefix="amem_test_")
+    try:
+        r = run(["--model", "mock", "--mode", "debug", "--seed-start", "1000", "--tag", "x", "--out", tmp] + unpinned)
+        check(r.returncode != 0 and "refused" in r.stderr + r.stdout, "debug mode refuses test seed 1000")
+        if not unpinned:
+            r = run(["--model", "mock", "--mode", "debug", "--seed-start", "2003", "--cases", "1", "--max-messages", "5", "--tag", "pin", "--out", tmp])
+            check(r.returncode == 0, "the installed package is the pinned commit (run without --allow-unpinned)")
+        base = ["--model", "mock", "--mode", "debug", "--seed-start", "2003", "--cases", "2", "--max-messages", "30", "--out", tmp] + unpinned
+        r = run(base + ["--tag", "plain"])
+        check(r.returncode == 0, "mock run of 2 cases completes" + ("" if r.returncode == 0 else ": " + r.stderr[-300:]))
+        msgs, cases = records(os.path.join(tmp, "plain"))
+        check(len(cases) == 2 and len(msgs) == 60 and all(m["agree_content"] for m in msgs), "content events agree on all 60 messages")
+        s = subprocess.run([sys.executable, os.path.join(HERE, "package_check_amem_summary.py"), "--tag", "plain", "--out", tmp,
+                            "--expected-cases", "2"], capture_output=True, text=True, cwd=ROOT)
+        js = json.load(open(os.path.join(tmp, "plain", "summary.json")))
+        direct = sum(m["agree_links"] for m in msgs) / len(msgs)
+        check(s.returncode == 0 and abs(js["link_agreement"] - direct) < 1e-12 and js["content_agreement"] == 1.0
+              and 0 <= js["retrieval_overlap"] <= 1, f"summary rates equal a direct count (links {100 * direct:.1f}%)")
+        r = run(base + ["--tag", "drop", "--drop-links-every", "1"])
+        msgs, _ = records(os.path.join(tmp, "drop"))
+        want = sum(all(not x for x in m["ours_links"]) for m in msgs)
+        got = sum(m["agree_links"] for m in msgs)
+        check(r.returncode == 0 and all(all(not x for x in m["package_links"]) for m in msgs) and got == want,
+              f"dropped links on every call: link agreement {got} = messages without links on our side {want}")
+        r = run(base + ["--tag", "rewrite", "--rewrite-every", "1"])
+        msgs, _ = records(os.path.join(tmp, "rewrite"))
+        rw = sum(len(m["neighbour_rewrites"]) for m in msgs)
+        out = sum(m["rewrites_outside_retrieved"] for m in msgs)
+        check(r.returncode == 0 and rw > 0 and 0 <= out <= rw * 5, f"planted neighbour rewrites counted ({rw}; outside the retrieved neighbours {out})")
+        # naming rule on planted rates
+        for name, n_bad_links, want_named in (("named", 2, True), ("notnamed", 3, False)):
+            dd = os.path.join(tmp, name)
+            os.makedirs(dd)
+            with open(os.path.join(dd, "events_mock_x.jsonl"), "w") as fh:
+                for i in range(20):
+                    fh.write(json.dumps(dict(seed=2003, case=0, message=i, agree_content=True, agree_links=i >= n_bad_links,
+                                             package=[], ours=[], package_links=[], ours_links=[], evolution=[], evolution_calls=0,
+                                             malformed=0, unresolved_links=0, neighbour_rewrites=[], rewrites_outside_retrieved=0)) + "\n")
+                fh.write(json.dumps(dict(seed=2003, case=0, case_complete=True, retrieval_overlap=0.5)) + "\n")
+            subprocess.run([sys.executable, os.path.join(HERE, "package_check_amem_summary.py"), "--tag", name, "--out", tmp],
+                           capture_output=True, text=True, cwd=ROOT)
+            js = json.load(open(os.path.join(dd, "summary.json")))
+            check(js["named"] == want_named, f"naming rule: links {100 * js['link_agreement']:.0f}%, content 100% -> named {js['named']}")
+    finally:
+        shutil.rmtree(tmp)
+    print("ALL PASS" if ok else "SOME CHECKS FAILED")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

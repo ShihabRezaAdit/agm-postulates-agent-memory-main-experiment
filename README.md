@@ -121,6 +121,36 @@ Both sides send mem0ai's released update message (`llm/mem0_released.py`); the s
 messages where the package's extracted facts match the facts given to the re-implementation. Needs `pip install -r requirements-package-check.txt` (mem0ai 1.0.0). Runs offline (telemetry off, Hugging Face
 offline, network guard). Output folders need file deletion (SQLite journals of the package's stores).
 
+## Check against the released A-Mem package
+    python llm/test_package_check_amem.py                               # mock endpoint, installed package, offline
+    sbatch slurm/pkgcheck_amem_debug_qwen3_8b.slurm                     # Qwen3-8B, debugging seed 2003, 2 cases
+    sbatch slurm/pkgcheck_amem_test_qwen3_8b.slurm                      # Qwen3-8B, test seed 1000, 20 cases, 4 tasks
+    python llm/package_check_amem_summary.py --tag <tag> --expected-cases <n>
+The released A-Mem package (agiresearch/A-mem at commit ceffb860f0712bbae97b184d440df62bc910ca8d, MIT licence) and the
+A-Mem-style store receive the same items, with the same model and encoder. Naming rule: the real name needs at least
+90% agreement on content events and at least 90% on link decisions; neighbour tag/context rewrites and retrieval overlap
+are reported separately, and the released neighbour-selection quirk is kept. Its own venv (`requirements-amem.txt`,
+build commands in the file; jobs use `VENV=.../venv169amem`). Offline (Chroma telemetry off, Hugging Face offline,
+network guard). The Letta-style re-implementation is not checked against the released Letta package (Letta needs a
+model server with tool calling), so it keeps its "-style" name.
+
+## Benchmark transfer to MEME
+    python llm/test_meme_transfer.py                                    # synthetic data, mock model, offline
+    python llm/meme_build_questions.py --data <meme_nofiller.json>      # once, before any MEME run (CPU, seconds)
+    sbatch slurm/meme_smoke.slurm                                       # 2 episodes, all systems, every reader variant
+    sbatch slurm/meme_array.slurm                                       # 100 episodes, array of 4 tasks
+    sbatch slurm/meme_reread.slurm                                      # frozen reader (VARIANT), then the summary
+MEME (meme-benchmark/MEME, CC BY 4.0, revision 7d02962893e7274cd76405b537516ecb824dfc9f, dataset v1.1; Jung et al.,
+NeurIPS 2026 Evaluations and Datasets Track), no-filler version, all 100 episodes; the data stay outside this
+repository. Each user turn is one message (assistant turns dropped); Mem0-style receives each message text as its
+fact. Systems: full-context agent, Append-only RAG, Mem0-style, KernelWrite (model decides the writes); KernelWrite
+with exact writes and the exact reasoner are not applied. Questions (`meme_frozen/meme_questions_v1.json`, frozen with
+its SHA-256 before any run): a root-entity question from MEME's own question template, and MEME's post-change Cascade
+and Absence questions, each with two values and "unknown" as options. Reported: accuracy against MEME's gold answers,
+rule agreement (the dependent answer equals what the stated rule gives from the system's own root answer), and
+answers that differ from the full-context agent's, with episode-level bootstrap intervals. `llm/meme_constants.py`
+holds the constants copied from MEME's reference code (MIT licence, commit c34f44b).
+
 ## Naturalness check of generated messages
     python naturalness/make_workbook.py            # workbooks -> ../Naturalness_Check/1_To_send_to_raters/,
                                                    # key, manifest, instructions -> ../Naturalness_Check/3_Internal_DO_NOT_SEND/

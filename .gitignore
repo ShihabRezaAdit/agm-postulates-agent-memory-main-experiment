@@ -9,6 +9,8 @@ logs/
 *.csv
 *.json
 !requirements*.txt
+# frozen MEME question set (committed before any MEME run)
+!meme_frozen/*.json
 # caches and environments
 __pycache__/
 *.pyc
