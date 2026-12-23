@@ -6,7 +6,7 @@ model with a toy word-level tokenizer (CPU, seconds, nothing downloaded). Needs 
 choose_letter() takes the log-probability of each offered letter as the first token of the reply from one forward
 pass with only the last logits kept; the reference runs the full forward pass and reads the last position. Scores
 (tolerance 1e-4), the winner, the probability mass on the letters and the refusal of a letter that is not a single
-token are checked. Exit 0 only if every check passes.
+token are checked; and the same with the answer prefix (reread variants), for letters and for summed option scores. Exit 0 only if every check passes.
 """
 import math, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +19,7 @@ from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
 def build(letters=True):
     words = ("<pad> <|im_start|> <|im_end|> user assistant Paris Berlin Tokyo Lima unknown yes no Where does Ana live ? "
-             "Options : Reply with the letter of exactly one option .").split()
+             "Options : Reply with the letter of exactly one option . Answer:").split()
     if letters:
         words += list("ABCDE")
     vocab = {w: i for i, w in enumerate(words)}
@@ -61,6 +61,30 @@ def main():
         good = res["answer"] == best and abs(res["letter_mass"] - mass) < 1e-4
         ok &= good
         print(f"{'PASS' if good else 'FAIL'} winner {res['answer']} ({res['letter']}), letter mass {res['letter_mass']:.5f} (direct {mass:.5f})")
+    # answer prefix (reread variants): letters after "Answer:" and options scored as continuations
+    prompt, options = ("Where does Ana live ? Options : A . Paris B . Berlin C . unknown Reply with the letter of exactly one option .",
+                       ["Paris", "Berlin", "unknown"])
+    res = m.choose_letter(prompt, options, prefix="Answer:")
+    text = tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True) + "Answer:"
+    pre = tok(text, add_special_tokens=False)["input_ids"]
+    with torch.no_grad():
+        lp = torch.log_softmax(model(input_ids=torch.tensor([pre])).logits.float(), -1)[0, -1]
+    good = all(abs(res["scores"][o][1] - lp[tok(c, add_special_tokens=False)["input_ids"][0]].item()) < 1e-4 for o, c in zip(options, "ABC"))
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} lettered reading after the answer prefix equals a direct forward pass")
+    res = m.choose("Where does Ana live ? Options : Paris , Berlin , unknown", ["Paris", "lentil curry", "unknown"], prefix="Answer:")
+    text = tok.apply_chat_template([{"role": "user", "content": "Where does Ana live ? Options : Paris , Berlin , unknown"}], tokenize=False,
+                                   add_generation_prompt=True) + "Answer:"
+    pre = tok(text, add_special_tokens=False)["input_ids"]
+    good = True
+    for o in ["Paris", "lentil curry", "unknown"]:
+        oi = tok(text + " " + o, add_special_tokens=False)["input_ids"][len(pre):]
+        with torch.no_grad():
+            lq = torch.log_softmax(model(input_ids=torch.tensor([pre + oi])).logits.float(), -1)[0]
+        ref = sum(lq[len(pre) + j - 1, oi[j]].item() for j in range(len(oi)))
+        good &= abs(res["scores"][o][0] - ref) < 1e-4 and res["scores"][o][2] == len(oi)
+    ok &= good
+    print(f"{'PASS' if good else 'FAIL'} summed option scores after the answer prefix equal a direct computation")
     m2, _, _ = build(letters=False)
     try:
         m2.choose_letter("Options : Paris Berlin", ["Paris", "Berlin"])

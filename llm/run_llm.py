@@ -19,7 +19,7 @@ does not depend on the shard, so a sharded run gives the same rows as a single-p
 Resume checks every existing rows file of the same (model, encoder label, seed), merged or sharded, so a case is
 never run twice, even when the number of shards changes between attempts.
 """
-import argparse, csv, datetime, glob, hashlib, json, os, platform, socket, subprocess, sys, time
+import argparse, csv, datetime, glob, hashlib, json, os, platform, re, socket, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import determinism  # noqa: F401  (fixes PYTHONHASHSEED so that generated cases are identical across processes)
@@ -29,6 +29,7 @@ import postulates as P
 import llm_backend as L
 
 TEST_SEEDS = set(range(1000, 1005))
+EXACT = L.MockModel()          # the exact reasoner's answer on each saved read context (the context's correct answer)
 FIELDS = ["model", "embedder", "system", "seed", "case", "cls", "success", "consistency", "inclusion", "vacuity",
           "relevance", "answers", "unparsed", "decisions", "bad_json", "llm_calls", "llm_seconds",
           # reading rule, and the robustness reading by length-normalised option score (score mode only)
@@ -167,6 +168,10 @@ def main():
     ap.add_argument("--shard", default=None, help="i/N: run only shard i of N (disjoint by seed and case index)")
     ap.add_argument("--read-mode", default="score", choices=list(L.READ_MODES),
                     help="score: answers by option scoring (main); generate: by generation with a strict parse (robustness check)")
+    ap.add_argument("--save-contexts", action="store_true",
+                    help="save every read context (memory block as shown, question, options, exact answer, inline answers) to "
+                         "contexts_<model>_<enc>_seed<seed>[.shard].jsonl next to the rows, so that the answers can be re-read "
+                         "offline with any reader (llm/reread.py); written per case, together with the case's row")
     ap.add_argument("--save-raw", action="store_true",
                     help="diagnosis: write every call's prompt, raw output and parse result to <out>/<tag>/raw/*.jsonl "
                          "(debug mode only; never part of the result rows)")
@@ -205,7 +210,8 @@ def main():
                 cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
                 chat_template_check=getattr(llm, "template_check", None), raw_output_file=None,
                 read_mode=a.read_mode, decision_tokens={n: getattr(L.SYSTEMS[n][0], "decision_tokens", None) for n in names},
-                generation_max_new_tokens=L.GEN_MAX_NEW_TOKENS if a.read_mode == "generate" else None)
+                generation_max_new_tokens=L.GEN_MAX_NEW_TOKENS if a.read_mode == "generate" else None,
+                save_contexts=a.save_contexts)
     prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
                                      f"{stag.replace('.', '_')}_pid{os.getpid()}.json")
     if a.save_raw:
@@ -219,7 +225,7 @@ def main():
     written = skipped = 0
     position = -1                      # position of (seed, case index) in the ordered list of all cases of this run
     for seed in seeds:
-        files = {}
+        files, cfiles = {}, {}
         for enc in sorted({(a.embedder if L.SYSTEMS[n][1] else "none") for n in names}):
             base = f"rows_{a.model}_{enc}_seed{seed}"
             here = sharddir if shard else outdir
@@ -227,6 +233,14 @@ def main():
             calls = os.path.join(here, f"calls_{a.model}_{enc}_seed{seed}{stag}.csv")
             existing = [os.path.join(outdir, base + ".csv")] + sorted(glob.glob(os.path.join(sharddir, base + ".shard*.csv")))
             files[enc] = (rows, done_keys(existing), open_append(rows, FIELDS), open_append(calls, CALL_FIELDS))
+            if a.save_contexts:
+                cpath = os.path.join(here, f"contexts_{a.model}_{enc}_seed{seed}{stag}.jsonl")
+                cfiles[enc] = open(cpath, "a", encoding="utf-8")
+                cfiles[enc].write(json.dumps(dict(kind="run", model=a.model, embedder=enc, seed=seed, shard=prov["shard"],
+                                                  provenance=os.path.basename(prov_path), read_mode=a.read_mode,
+                                                  read_prompt_sha256=L.prompt_hash(), git_commit=prov["git_commit"],
+                                                  start_utc=prov["start_utc"])) + "\n")
+                cfiles[enc].flush()
         seen_cls = {}
         try:
             for ci, case in enumerate(gen_cases(seed, a.per_class, n_ent=8, p_told=0.6, n_inert=a.n_inert)):
@@ -249,6 +263,19 @@ def main():
                         continue
                     clear_cache()
                     s = cls(emb, case["n_ent"]); s.llm = llm; s.name = name
+                    buf, mems, stage = [], {}, {"now": "before"}
+                    if a.save_contexts:
+                        def sink(prompt, options, kind, ans, ans_n, name=name, ents=ents, case=case, seed=seed, buf=buf, mems=mems, stage=stage):
+                            q = re.search(r"\nQuestion: (.*?)\nOptions:", prompt).group(1)
+                            mem = re.search(r"Memories:\n(.*?)\nQuestion:", prompt, re.S).group(1)
+                            mid = hashlib.sha256(mem.encode()).hexdigest()[:16]
+                            mems[mid] = mem
+                            qk, e, attr, val, neg = L.identify_question(q)
+                            buf.append(dict(kind=qk, system=name, seed=seed, case=case["id"], stage=stage["now"], person=e,
+                                            role="focal" if e == ents[0] else "control", attribute=attr, value=val, negated=neg,
+                                            question=q, memory_id=mid, options=list(options), exact=EXACT._answer(prompt),
+                                            answer=ans, answer_norm=ans_n))
+                        s.context_sink = sink
                     llm.context = dict(model=a.model, embedder=enc, system=name, seed=seed, case=case["id"])
                     c0 = llm.calls
                     for m in case["hist"]:
@@ -256,6 +283,7 @@ def main():
                     pr = [l[:3] for l in case["phi"].lits]
                     K0 = s.readout_llm(ents, pr)
                     K0n = s.belief_norm
+                    stage["now"] = "after"
                     s.write(case["msg_phi"])
                     K1 = s.readout_llm(ents, pr)
                     K1n = s.belief_norm
@@ -264,6 +292,16 @@ def main():
                     recs = llm.pop()
                     for rec in recs:
                         cw.writerow(rec)
+                    if a.save_contexts:          # contexts first, then the row: a case with a row always has its contexts
+                        cf = cfiles[enc]
+                        cf.write(json.dumps(dict(kind="case", model=a.model, embedder=enc, system=name, seed=seed, case=case["id"],
+                                                 cls=case["cls"], phi=[list(l) for l in case["phi"].lits], focal=ents[0],
+                                                 control=ents[1], reads=len(buf))) + "\n")
+                        for mid, mem in mems.items():
+                            cf.write(json.dumps(dict(kind="memory", id=mid, text=mem), ensure_ascii=False) + "\n")
+                        for rec in buf:
+                            cf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                        cf.flush()
                     rw.writerow(dict(model=a.model, embedder=enc, system=name, seed=seed, case=case["id"], cls=case["cls"],
                                      success=r["success"], consistency=r["consistency"], inclusion=r["inclusion"],
                                      vacuity=r["vacuity"], relevance=r["relevance"], answers=s.answers, unparsed=s.unparsed,
@@ -278,6 +316,8 @@ def main():
         finally:
             for (_, _, (rfh, _), (cfh, _)) in files.values():
                 rfh.close(); cfh.close()
+            for f in cfiles.values():
+                f.close()
     if llm.raw_fh is not None:
         llm.flush_raw()
         llm.raw_fh.close()

@@ -147,6 +147,42 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (writing and reading decoupled; reread with admissibility conditions; main-run arrays filled)
+
+- Second reader diagnosis (`results_llm/diag_variants/`): the fixed rule picked variant f, which fails validity checks
+  the rule lacked (Qwen3-8B letter mass 0.07; answers change in 20-24% of calls when "unknown" is shown first;
+  Qwen3-8B probe accuracy 17.9%). PM decision, recorded as a deviation in the internal plan's decisions log before
+  the reread (debugging seeds only, before any test output): admissibility conditions and a reread.
+- `llm/run_llm.py`: `--save-contexts` saves every read context (system, case, stage, person and role, kind,
+  attribute, the memory block exactly as shown, question, options, the exact reasoner's answer, the inline summed
+  and length-normalised answers) to `contexts_<model>_<enc>_seed<seed>[.shard].jsonl` next to the rows; memory
+  blocks stored once per case; written per case just before the case's row (a case with a row has its contexts).
+- `llm/llm_backend.py`: the reader's answer counter and a context hook in `_read` (`context_sink`); the read itself
+  moved unchanged to `_read_inner`. Answer prefix ("Answer:" appended after the chat template) for summed scoring
+  (options scored as the continuation " <option>"; the prefix's tokens must stay unchanged) and for lettered
+  scoring (each letter scored as the summed probability of its single-token forms "A" and " A"); `option_orders`
+  (values listed or reversed, "unknown" last or first: four distinct orders); `REREAD_VARIANTS` (a-f; a2, c2, e2
+  summed with the prefix; b2, d2, f2 lettered with the prefix and averaging over the four orders), `read_variant`,
+  `identify_question`, `reread_variants_hash`. Main reading unchanged (READ_PROMPT, summed scores, no prefix;
+  prompt_hash unchanged).
+- `llm/reread.py` (new): `read` rereads saved contexts (run_llm.py contexts or the second diagnosis's logs) with any
+  variants; `rows` rebuilds run_llm.py's rows from one variant's answers, copying decisions, malformed decisions,
+  calls and seconds from the inline rows. Rereading with the current reader (variant a) reproduces the inline rows
+  in every column (mock, also with summed and length-normalised readings that differ).
+- `llm/analyze_reread.py` (new): admissibility (per model: probe accuracy >= 75%, accuracy where the exact answer is
+  unknown >= 75%, lettered: letter mass >= 0.5 and answer change under reordering <= 10%) and selection among
+  admissible variants (best average accuracy on KernelWrite with exact writes; within 1 point fewer changes);
+  reports when none is admissible; rebuilt violation counts; inline answers reproduced by variant a.
+- `llm/analyze_reader_variants.py`, `llm/analyze_diag_reader.py`: create the --out folder (the crash of 23 December).
+- `slurm/reread_diag_variants.slurm` (new): gpu-a100, 8 tasks (model x seed x system), limit 3 hours.
+- `slurm/launch_parallel.sh`: SAVE_CONTEXTS=1 passes --save-contexts. `slurm/array_qwen3_8b_minilm.slurm`,
+  `slurm/array_llama31_8b_minilm.slurm`: filled from the trial timings (TASKS=4, P=2, --array=0-3,
+  --time=2-08:00:00: c = 2,439.4 s per case, n_max = 27, wall 36.6 h, x 1.5 + 0.5 h), save contexts, refuse to start
+  without GIT_COMMIT (submit with GIT_COMMIT and GIT_DIRTY exported). Not submitted.
+- Tests: `llm/test_reread.py` (mock) ALL PASS; `llm/test_letter_reading.py` extended with the answer prefix (letters
+  and summed scores against a direct forward pass) ALL PASS; test_option_scoring, test_diag_reader,
+  test_reader_variants, test_reading, test_array, test_sharding ALL PASS.
+
 ## 23 December 2026 (second reader diagnosis: six reader variants and a fixed selection rule; commit provenance)
 
 - First reader diagnosis (job 4332571, `results_llm/diag_reader_seed2000/`): the main failure is a value guessed

@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     out = a.out or os.path.dirname(os.path.abspath(a.logs[0]))
+    os.makedirs(out, exist_ok=True)
     paths = [os.path.join(out, "reader_variants_report.md"), os.path.join(out, "reader_variants_report.json")]
     if any(os.path.exists(p) for p in paths):
         sys.exit(f"refused: {paths} exist (never overwritten)")

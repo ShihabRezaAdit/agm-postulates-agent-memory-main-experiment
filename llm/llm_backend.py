@@ -137,9 +137,100 @@ def variant_prompt(prompt, rule=False, example=False):
     return head + add + marker + rest
 
 
+# Reread variants (PM, 23 December 2026, debugging seeds only, before any test output): the six of the second
+# diagnosis plus the same with an answer prefix ("Answer:" after the chat template, so the answer is the natural next
+# token) and, for lettered reading, option-order averaging (every option's letter log-probability averaged over the
+# distinct orders of ORDER_NAMES).
+ANSWER_PREFIX = "Answer:"
+ORDER_NAMES = ("listed", "unknown first", "values reversed", "unknown first, values reversed")
+# key -> (description, rule, example, reading, answer prefix, changes from the current reader)
+REREAD_VARIANTS = {
+    "a": ("current prompt, summed option scores", False, False, "summed", False, 0),
+    "b": ("current prompt, lettered options", False, False, "letter", False, 1),
+    "c": ("unknown rule, summed", True, False, "summed", False, 1),
+    "d": ("unknown rule, lettered", True, False, "letter", False, 2),
+    "e": ("unknown rule and worked example, summed", True, True, "summed", False, 2),
+    "f": ("unknown rule and worked example, lettered", True, True, "letter", False, 3),
+    "a2": ("current prompt, summed, answer prefix", False, False, "summed", True, 1),
+    "c2": ("unknown rule, summed, answer prefix", True, False, "summed", True, 2),
+    "e2": ("unknown rule and worked example, summed, answer prefix", True, True, "summed", True, 3),
+    "b2": ("current prompt, lettered, answer prefix, order averaging", False, False, "letter_avg", True, 3),
+    "d2": ("unknown rule, lettered, answer prefix, order averaging", True, False, "letter_avg", True, 4),
+    "f2": ("unknown rule and worked example, lettered, answer prefix, order averaging", True, True, "letter_avg", True, 5),
+}
+
+
+def option_orders(options):
+    """The orders of ORDER_NAMES for one option list ("unknown" is always among the options, last in the listed
+    order): the values in listed or reversed order, with "unknown" last or first (four distinct orders)."""
+    rest = [o for o in options if o != "unknown"]
+    return {"listed": rest + ["unknown"], "unknown first": ["unknown"] + rest, "values reversed": rest[::-1] + ["unknown"],
+            "unknown first, values reversed": ["unknown"] + rest[::-1]}
+
+
+def _argmax(scores, options):
+    return max(options, key=lambda o: (scores[o], -options.index(o)))
+
+
+def read_variant(llm, prompt, options, key, kind="question"):
+    """Reads one READ_PROMPT text with a reread variant. Returns answer plus, by reading:
+    summed: answer_norm and per-option [summed, normalised, tokens];
+    letter: letter_mass, and answer_reordered / letter_mass_reordered with "unknown" first (position check);
+    letter_avg: per-option average letter log-probability over the four orders, letter_mass (mean over the orders),
+    answers per order, and answer_half1 (average over the two orders with "unknown" last) / answer_reordered (average
+    over the two orders with "unknown" first) for the position check."""
+    _, rule, example, reading, prefix, _ = REREAD_VARIANTS[key]
+    p = variant_prompt(prompt, rule, example) if (rule or example) else prompt
+    pre = ANSWER_PREFIX if prefix else None
+    if reading == "summed":
+        res = llm.choose(p, options, kind=kind, prefix=pre)
+        return dict(answer=res["answer"], answer_norm=res["answer_norm"], scores=res["scores"])
+    orders = option_orders(options)
+    if reading == "letter":
+        r1 = llm.choose_letter(to_letter_prompt(p, options), options, kind=kind, prefix=pre)
+        u = orders["unknown first"]
+        r2 = llm.choose_letter(to_letter_prompt(p, options, shown=u), u, kind=kind, prefix=pre)
+        return dict(answer=r1["answer"], letter_mass=r1["letter_mass"], scores={o: v[1] for o, v in r1["scores"].items()},
+                    answer_reordered=r2["answer"], letter_mass_reordered=r2["letter_mass"])
+    per, done = {}, {}
+    for name in ORDER_NAMES:
+        shown = orders[name]
+        t = tuple(shown)
+        if t not in done:
+            done[t] = llm.choose_letter(to_letter_prompt(p, options, shown=shown), shown, kind=kind, prefix=pre)
+        per[name] = done[t]
+    uniq = list(done.values())
+    avg = {o: sum(r["scores"][o][1] for r in uniq) / len(uniq) for o in options}
+
+    def half(names):
+        rs = list({tuple(orders[n]): per[n] for n in names}.values())
+        return _argmax({o: sum(r["scores"][o][1] for r in rs) / len(rs) for o in options}, options)
+    return dict(answer=_argmax(avg, options), scores=avg, letter_mass=sum(r["letter_mass"] for r in uniq) / len(uniq),
+                answers_by_order={n: per[n]["answer"] for n in ORDER_NAMES}, n_orders=len(uniq),
+                answer_half1=half(["listed", "values reversed"]), answer_reordered=half(["unknown first", "unknown first, values reversed"]))
+
+
+def identify_question(q):
+    """(kind, person index, attribute, value, negated) of a question or probe text."""
+    if q.startswith("Is this statement true: "):
+        f = parse_text(q[len("Is this statement true: "):])
+        e, a, v, neg = f.lits[0]
+        return "probe", e, a, v, neg
+    for e, nm in enumerate(NAMES):
+        for a in ATTR_LIST:
+            if QUERY[a].format(E=nm) == q:
+                return "question", e, a, None, None
+    raise ValueError(f"unknown question {q!r}")
+
+
 def variants_hash():
     import hashlib
     return hashlib.sha256((READ_RULE + "\n" + READ_EXAMPLE).encode()).hexdigest()
+
+
+def reread_variants_hash():
+    import hashlib
+    return hashlib.sha256((READ_RULE + "\n" + READ_EXAMPLE + "\n" + ANSWER_PREFIX + "\n" + "|".join(ORDER_NAMES)).encode()).hexdigest()
 
 
 def letter_prompt_hash():
@@ -268,17 +359,30 @@ class HFModel(CallLog):
         self.model.eval()
         self.template_check = check_chat_template(self.tok, self.template_kw)
 
-    def choose(self, prompt, options, kind="question"):
+    def choose(self, prompt, options, kind="question", prefix=None):
         """Option scoring: score(o) = sum over the tokens o_1..o_m of option o (tokenized on its own, no special
         tokens) of log p(o_j | rendered prompt, o_1..o_{j-1}), from one forward pass over all options (left-padded,
         explicit position ids, logits of the last tokens only, log-softmax in float32 over the whole vocabulary).
         The answer is the option with the highest summed score (ties: the earlier option); the length-normalised
-        score (sum / m) and its winner are returned for the robustness report."""
+        score (sum / m) and its winner are returned for the robustness report.
+        prefix (reader variants with an answer prefix, e.g. "Answer:"): appended to the rendered prompt as the start
+        of the reply; each option is then scored as the continuation " <option>", tokenized together with the prefix
+        (the prefix's tokens must stay unchanged, else the call stops)."""
         import torch
         text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
                                             add_generation_prompt=True, **self.template_kw)
+        if prefix:
+            text = text + prefix
         pre = list(self.tok(text, add_special_tokens=False)["input_ids"])
-        opt_ids = [list(self.tok(o, add_special_tokens=False)["input_ids"]) for o in options]
+        if prefix:
+            opt_ids = []
+            for o in options:
+                full = list(self.tok(text + " " + o, add_special_tokens=False)["input_ids"])
+                if full[:len(pre)] != pre or len(full) == len(pre):
+                    raise ValueError(f"answer prefix and option {o!r} do not tokenize separately")
+                opt_ids.append(full[len(pre):])
+        else:
+            opt_ids = [list(self.tok(o, add_special_tokens=False)["input_ids"]) for o in options]
         mmax = max(len(o) for o in opt_ids)
         seqs = [pre + o for o in opt_ids]
         L = max(len(x) for x in seqs)
@@ -321,17 +425,38 @@ class HFModel(CallLog):
             raise ValueError(f"letters share token ids: {ids}")
         return ids
 
-    def choose_letter(self, prompt, options, kind="question"):
+    def letter_cands(self, n):
+        """After an answer prefix the letter may come as "A" or " A": every single-token form of each letter that
+        decodes back to it; forms shared by two letters stop the call."""
+        out, seen = [], {}
+        for c in LETTERS[:n]:
+            ids = []
+            for form in (" " + c, c):
+                t = self.tok(form, add_special_tokens=False)["input_ids"]
+                if len(t) == 1 and self.tok.decode(t).strip() == c and t[0] not in ids:
+                    ids.append(t[0])
+            if not ids:
+                raise ValueError(f"letter {c!r} has no single-token form")
+            for i in ids:
+                if seen.setdefault(i, c) != c:
+                    raise ValueError(f"letters {seen[i]!r} and {c!r} share token {i}")
+            out.append(ids)
+        return out
+
+    def choose_letter(self, prompt, options, kind="question", prefix=None):
         """Lettered reading: prompt = to_letter_prompt(...); one forward pass over the rendered prompt; the
         log-probability (float32 log-softmax over the whole vocabulary) of each option's letter token as the first
         reply token; the answer is the option with the highest one (ties: the earlier option). letter_mass is the
-        total probability of the offered letters."""
+        total probability of the offered letters. With prefix (e.g. "Answer:") the prefix is appended to the
+        rendered prompt and each letter's score is the log of the summed probability of its forms "A" and " A"."""
         import math
         import torch
         text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
                                             add_generation_prompt=True, **self.template_kw)
+        if prefix:
+            text = text + prefix
         pre = list(self.tok(text, add_special_tokens=False)["input_ids"])
-        lid = self.letter_ids(len(options))
+        lid = self.letter_cands(len(options)) if prefix else [[i] for i in self.letter_ids(len(options))]
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -345,7 +470,7 @@ class HFModel(CallLog):
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         dt = time.perf_counter() - t0
-        lps = [float(logp[i].item()) for i in lid]
+        lps = [float(torch.logsumexp(logp[torch.tensor(ids, device=logp.device)], 0).item()) for ids in lid]
         self.log(kind, dt, len(pre), 1)
         return self._letter_result(prompt, kind, options, lps, sum(math.exp(x) for x in lps))
 
@@ -384,7 +509,7 @@ class MockModel(CallLog):
         self.stash_raw(prompt, kind, out, out, len(out.split()), max_new_tokens)
         return out
 
-    def choose(self, prompt, options, kind="question"):
+    def choose(self, prompt, options, kind="question", prefix=None):
         """Mock option scoring: the exact-reasoner answer gets log-probability 0, every other option -5 per word."""
         t0 = time.perf_counter()
         ans = self._answer(prompt)
@@ -393,7 +518,7 @@ class MockModel(CallLog):
         self.log(kind, time.perf_counter() - t0, len(prompt.split()), sum(lengths))
         return self._result(prompt, kind, options, sums, lengths)
 
-    def choose_letter(self, prompt, options, kind="question"):
+    def choose_letter(self, prompt, options, kind="question", prefix=None):
         """Mock lettered reading: the exact-reasoner answer's letter gets log-probability 0, every other letter -5."""
         t0 = time.perf_counter()
         ans = self._answer(prompt)
@@ -477,6 +602,13 @@ class LLMReaderMixin:
         score mode: option scoring, so every answer is an allowed option and nothing can be unparsed;
         generate mode (robustness check): generation with GEN_SUFFIX and a strict whole-answer parse."""
         self.answers += 1
+        ans, ans_n = self._read_inner(prompt, options, kind)
+        sink = getattr(self, "context_sink", None)
+        if sink is not None:            # saved read contexts (run_llm.py --save-contexts), for rereading offline
+            sink(prompt, options, kind, ans, ans_n)
+        return ans, ans_n
+
+    def _read_inner(self, prompt, options, kind):
         if self.llm.read_mode == "letter":
             res = self.llm.choose_letter(to_letter_prompt(prompt, options), options, kind=kind)
             self.llm.parsed(res["answer"])

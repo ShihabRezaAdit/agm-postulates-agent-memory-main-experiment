@@ -81,17 +81,21 @@ summed log-probability after the prompt; the length-normalised winner is stored 
   prepared for comparison; the main reading stays "score".
 - Second reader diagnosis (six variants, selection rule): llm/diag_reader_variants.py, llm/analyze_reader_variants.py,
   slurm/diag_reader_variants.slurm. Submit every job with GIT_COMMIT (and GIT_DIRTY) exported from the login node.
+- Saved read contexts and rereading: run_llm.py --save-contexts (SAVE_CONTEXTS=1 in launch_parallel.sh; on in the
+  main-run arrays); llm/reread.py read / rows rebuilds the rows with any reader variant; llm/analyze_reread.py selects
+  the reader under the admissibility conditions (slurm/reread_diag_variants.slurm for the diagnosis contexts).
 
 ## Job arrays (real-model runs on ARCC2)
 One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks cover all
 TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Every main run of a model runs entirely on
-gpu-h200. The two main-run scripts carry placeholders for `--time`, `--array` and `TASKS` and cannot be submitted
-until they are filled from the trial timings with `python llm/plan_array.py` (formula in its header). Each task writes a timing record
+gpu-h200. The two main-run scripts are filled from the trial timings (TASKS=4, P=2, --array=0-3, --time=2-08:00:00;
+formula and values in their headers, from `python llm/plan_array.py`), save every read context, and refuse to start
+without GIT_COMMIT. Each task writes a timing record
 (`results_llm/<tag>/timing/*.json`: seconds per call by kind, wall time, calls per wall second) so that tasks with
 different P can be compared.
     python llm/plan_array.py --rows results_llm/<trial tag> --rows results_llm/<Mem0 trial tag> --tasks 4 --p 2
-    sbatch slurm/array_qwen3_8b_minilm.slurm                       # after the placeholders are filled
-    sbatch --array=2 slurm/array_qwen3_8b_minilm.slurm             # resume one task (same TASKS and P)
+    sbatch --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/array_qwen3_8b_minilm.slurm
+    sbatch --array=2 --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/array_qwen3_8b_minilm.slurm   # resume one task
     sacct -X -j <array job ID> --format=JobID,State,Elapsed        # all tasks COMPLETED before the merge
     module load python/3.11.11 && source /N/lustre/project/proj-606/rezamb/venv169/bin/activate
     python llm/merge_shards.py --tag main --model qwen3-8b --embedder minilm --seed-start 1000 --seeds 5
