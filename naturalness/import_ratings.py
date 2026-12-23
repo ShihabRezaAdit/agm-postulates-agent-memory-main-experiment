@@ -1,6 +1,10 @@
 """Import the two filled rating workbooks of the naturalness check; stop on anything missing, unknown or changed.
 
-    python naturalness/import_ratings.py --a <Rater_A file> --b <Rater_B file> [--dir results_naturalness] [--out <csv>]
+    python naturalness/import_ratings.py [--a <Rater_A file>] [--b <Rater_B file>] [--dir <key folder>] [--out <csv>]
+
+Defaults (relative to Experiment_Code): --a and --b read ../Naturalness_Check/2_Returned_ratings/Rater_A_ratings.xlsx
+and Rater_B_ratings.xlsx; --dir (key) is ../Naturalness_Check/3_Internal_DO_NOT_SEND, where ratings_combined.csv is
+also written. If a returned file has another name, pass it with --a or --b.
 
 Checks for each file: sheet "Ratings" with the original header; exactly the item IDs of key_DO_NOT_SEND.csv, each
 once, with its sentence unchanged; Clear in {yes, no, unclear} and Natural in {natural, acceptable, awkward}
@@ -10,7 +14,7 @@ status 1 without writing. On success writes <dir>/ratings_combined.csv (refused 
 import argparse, csv, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from make_workbook import CLEAR, NATURAL
+from make_workbook import CLEAR, NATURAL, RETURNED_DIR, INTERNAL_DIR
 
 HEAD = ["Item", "Sentence", "Intended fact(s)", "Clear", "Natural", "Note (optional)"]
 
@@ -57,11 +61,17 @@ def read_rater(path, key, label):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--a", required=True)
-    ap.add_argument("--b", required=True)
-    ap.add_argument("--dir", default=os.path.join(HERE, "..", "results_naturalness"))
+    ap.add_argument("--a", default=os.path.join(RETURNED_DIR, "Rater_A_ratings.xlsx"))
+    ap.add_argument("--b", default=os.path.join(RETURNED_DIR, "Rater_B_ratings.xlsx"))
+    ap.add_argument("--dir", default=INTERNAL_DIR)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
+    missing = [p for p in (a.a, a.b) if not os.path.isfile(p)]
+    if missing:
+        here = sorted(os.listdir(RETURNED_DIR)) if os.path.isdir(RETURNED_DIR) else []
+        print("IMPORT STOPPED (nothing written): file not found:\n  " + "\n  ".join(os.path.abspath(p) for p in missing)
+              + f"\n  files in {os.path.abspath(RETURNED_DIR)}: {here or 'none'} (pass other names with --a / --b)")
+        sys.exit(1)
     key = {r["id"]: r for r in csv.DictReader(open(os.path.join(a.dir, "key_DO_NOT_SEND.csv")))}
     A, pa = read_rater(a.a, key, "rater A")
     B, pb = read_rater(a.b, key, "rater B")

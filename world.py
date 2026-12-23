@@ -17,7 +17,7 @@ POS = {
     "country": ["{E} resides in the country of {V}.", "{E} is a resident of {V}.", "{E}'s country of residence is {V}."],
     "office": ["{E} works on site at the {V} office.", "{E} is assigned in person to the {V} office.",
                "{E}'s desk is at the {V} office."],
-    "diet": ["{E} follows a {V} diet.", "{E} keeps to a {V} diet.", "{E}'s diet is {V}."],
+    "diet": ["{E} follows {A} {V} diet.", "{E} keeps to {A} {V} diet.", "{E}'s diet is {V}."],
     "dish": ["{E}'s favorite dish is {V}.", "{E} always orders {V}.", "The dish {E} likes most is {V}."],
     "commute": ["{E} commutes by {V}.", "{E} gets to work by {V}.", "{E}'s commute is by {V}."],
     "shift": ["{E} works the {V} shift.", "{E} is on the {V} shift.", "{E}'s shift is the {V} shift."],
@@ -26,7 +26,7 @@ NEG = {
     "city": ["{E} does not live in {V}.", "{E} is not based in {V}."],
     "country": ["{E} does not reside in the country of {V}.", "{E} is not a resident of {V}."],
     "office": ["{E} does not work on site at the {V} office.", "{E} is not assigned to the {V} office."],
-    "diet": ["{E} does not follow a {V} diet.", "{E} does not keep to a {V} diet."],
+    "diet": ["{E} does not follow {A} {V} diet.", "{E} does not keep to {A} {V} diet."],
     "dish": ["{E}'s favorite dish is not {V}.", "{E} never orders {V}."],
     "commute": ["{E} does not commute by {V}.", "{E} does not get to work by {V}."],
     "shift": ["{E} does not work the {V} shift.", "{E} is not on the {V} shift."],
@@ -43,14 +43,20 @@ INERT = ["{E} went hiking last weekend.", "{E} visited {C} on vacation two years
          "{E} adopted a grey cat.", "{E} plays chess on Thursdays.", "{E} cooked {D} for a friend once.",
          "{E} watched a documentary about the {C} office market.", "{E} bought a new bike helmet as a gift.",
          "{E} enjoys jazz records.", "{E} is learning to play the cello.", "{E} ran a half marathon.",
-         "{E}'s sister follows a {T} diet.", "{E} took a train trip through {N} as a student.",
+         "{E}'s sister follows {AT} {T} diet.", "{E} took a train trip through {N} as a student.",
          "{E} repainted the kitchen.", "{E} volunteers at the library.", "{E} missed the night bus once on a trip.",
-         "{E} collects postcards from {C}.", "{E} once covered a {S} shift for a colleague at a summer job.",
+         "{E} collects postcards from {C}.", "{E} once covered {AS} {S} shift for a colleague at a summer job.",
          "{E} planted tomatoes on the balcony."]
 
 
 def surf(v):
     return SURF.get(v, v)
+
+
+def article(word):
+    """Indefinite article chosen from the word that follows it ("an omnivore", "a vegan"); every value word in
+    ATTRS is pronounced as spelled, so the first letter decides."""
+    return "an" if word[:1].lower() in "aeiou" else "a"
 
 
 def render(f, rng, variant=None):
@@ -59,7 +65,7 @@ def render(f, rng, variant=None):
     for (e, a, v, neg) in f.lits:
         ts = NEG[a] if neg else POS[a]
         t = ts[rng.randrange(len(ts))] if variant is None else ts[variant % len(ts)]
-        outs.append(t.format(E=NAMES[e], V=surf(v)))
+        outs.append(t.format(E=NAMES[e], V=surf(v), A=article(surf(v))))
     return " ".join(outs)
 
 
@@ -80,8 +86,13 @@ def render_inert(e, rng, used=None):
 
 
 def _fill(t, e, rng):
-    return t.format(E=NAMES[e], C=surf(rng.choice(ATTRS["city"])), D=surf(rng.choice(ATTRS["dish"])),
-                    T=rng.choice(ATTRS["diet"]), N=surf(rng.choice(ATTRS["country"])), S=rng.choice(ATTRS["shift"]))
+    # random draws in the same order as before the article fix (C, D, T, N, S), so the same notes are drawn
+    C = surf(rng.choice(ATTRS["city"]))
+    D = surf(rng.choice(ATTRS["dish"]))
+    T = rng.choice(ATTRS["diet"])
+    N = surf(rng.choice(ATTRS["country"]))
+    S = rng.choice(ATTRS["shift"])
+    return t.format(E=NAMES[e], C=C, D=D, T=T, N=N, S=S, AT=article(T), AS=article(S))
 
 
 class Msg:

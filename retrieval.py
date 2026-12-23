@@ -1,7 +1,7 @@
 """Embedders and a small exact top-k index (cosine or BM25)."""
 import math, re
 import numpy as np
-from world import NAMES, POS, NEG, QUERY, INERT, ATTRS, surf
+from world import NAMES, POS, NEG, QUERY, INERT, ATTRS, surf, article
 
 _TOK = re.compile(r"[a-z0-9]+")
 
@@ -24,10 +24,10 @@ def reference_corpus():
     for a in ATTRS:
         for v in ATTRS[a]:
             for t in POS[a] + NEG[a]:
-                docs.append(t.format(E="NAME", V=surf(v)))
+                docs.append(t.format(E="NAME", V=surf(v), A=article(surf(v))))
         docs.append(QUERY[a].format(E="NAME"))
     for t in INERT:
-        docs.append(t.format(E="NAME", C="Paris", D="steak", T="vegan", N="France", S="night"))
+        docs.append(t.format(E="NAME", C="Paris", D="steak", T="vegan", N="France", S="night", AT="a", AS="a"))
     return docs
 
 

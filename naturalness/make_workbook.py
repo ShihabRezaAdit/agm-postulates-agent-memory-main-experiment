@@ -4,26 +4,37 @@ inputs and their restatements) of the test cases, two raters who are not authors
 Clear (does the message state exactly the intended fact: yes / no / unclear) and Natural (natural / acceptable /
 awkward), plus an optional note. Descriptive only; nothing depends on it.
 
-    python naturalness/make_workbook.py [--out results_naturalness]
+    python naturalness/make_workbook.py                 # default folders below
+    python naturalness/make_workbook.py --out <folder>  # everything in one new folder (tests)
+
+Default folders (relative to Experiment_Code; the naturalness check lives beside it, outside the repository):
+  ../Naturalness_Check/1_To_send_to_raters/      the two rater workbooks (Rating_Guide_for_Raters.docx stays there)
+  ../Naturalness_Check/3_Internal_DO_NOT_SEND/   key, manifest and the instruction text
 
 Pool: the main real-model case list (test seeds 1000-1004, 6 cases per input class, 8 persons, 20 inert notes);
 per case the history messages that state at least one fact, the test input, its restatement (paraphrase or
 rule-equivalent) and the two-fact input; inert notes are left out (they state no intended fact, so Clear cannot be
-judged). Identical texts count once. Sample (random.Random(SAMPLING_SEED), pool in sorted order): first one text
+judged). Identical texts count once. Sample (random.Random(SAMPLING_SEED), pool sorted by sampling_key): first one text
 of each message kind at random (history fact, test input, paraphrase restatement, rule-equivalent restatement,
 two-fact input), so that every kind named in the plan appears even where it is rare (the rule-equivalent
 restatements are 5 of 947 texts), then the remaining texts at random from the rest of the pool; the script stops if
 the sample misses one of the seven attributes. Order: shuffled with the same generator; neutral IDs M001-M100.
 
-Writes (never overwriting; an existing folder is refused):
-  Rater_A_ratings.xlsx, Rater_B_ratings.xlsx   identical items; send one to each rater
-  Instructions_for_raters.txt                  the instruction text (also the first sheet of each workbook)
-  key_DO_NOT_SEND.csv                          item ID -> seed, case, class, message kind, attributes (for analysis)
-  manifest.json                                sampling seed, pool size, counts, SHA-256 of the item list
+Writes (never overwriting: the run is refused if any of these files already exists in its target folder):
+  to send:   Rater_A_ratings.xlsx, Rater_B_ratings.xlsx   identical items; send one to each rater
+  internal:  Instructions_for_raters.txt                  the instruction text (also the first sheet of each workbook)
+             key_DO_NOT_SEND.csv                          item ID -> seed, case, class, message kind, attributes
+             manifest.json                                sampling seed, pool size, counts, SHA-256 of the item list
 """
-import argparse, csv, hashlib, json, os, random, sys
+import argparse, csv, hashlib, json, os, random, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
+CHECK_DIR = os.path.join(ROOT, "..", "Naturalness_Check")
+SEND_DIR = os.path.join(CHECK_DIR, "1_To_send_to_raters")
+RETURNED_DIR = os.path.join(CHECK_DIR, "2_Returned_ratings")
+INTERNAL_DIR = os.path.join(CHECK_DIR, "3_Internal_DO_NOT_SEND")
+SEND_FILES = ["Rater_A_ratings.xlsx", "Rater_B_ratings.xlsx"]
+INTERNAL_FILES = ["Instructions_for_raters.txt", "key_DO_NOT_SEND.csv", "manifest.json"]
 sys.path.insert(0, ROOT)
 import determinism  # noqa: F401
 from world import gen_cases, NAMES, surf
@@ -86,19 +97,36 @@ def pool():
     return items
 
 
+def sampling_key(text):
+    """Order of the pool for sampling. The sample was fixed (seed 20261222) before the a/an correction of 23 December
+    2026, which only turned "a" into "an" before a vowel; sorting by the text with that change undone keeps the
+    pool order, and so the drawn items, exactly as before. The texts shown to raters are the corrected ones."""
+    return re.sub(r"\ban (?=[aeiouAEIOU])", "a ", text)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(ROOT, "results_naturalness"))
+    ap.add_argument("--out", default=None, help="write all files into this NEW folder instead of the default folders")
+    ap.add_argument("--send-dir", default=SEND_DIR)
+    ap.add_argument("--internal-dir", default=INTERNAL_DIR)
     a = ap.parse_args()
-    out = os.path.abspath(a.out)
-    if os.path.exists(out):
-        sys.exit(f"refused: {out} exists (never overwritten); move it aside first")
+    if a.out:
+        if os.path.exists(a.out):
+            sys.exit(f"refused: {os.path.abspath(a.out)} exists (never overwritten); move it aside first")
+        send = internal = os.path.abspath(a.out)
+    else:
+        send, internal = os.path.abspath(a.send_dir), os.path.abspath(a.internal_dir)
+    targets = [os.path.join(send, f) for f in SEND_FILES] + [os.path.join(internal, f) for f in INTERNAL_FILES]
+    clash = [t for t in targets if os.path.exists(t)]
+    if clash:
+        sys.exit("refused (never overwritten); move these aside first:\n  " + "\n  ".join(clash))
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, Protection
     from openpyxl.worksheet.datavalidation import DataValidation
     P = pool()
     rng = random.Random(SAMPLING_SEED)
-    texts = sorted(P)
+    texts = sorted(P, key=sampling_key)
+    assert len({sampling_key(t) for t in texts}) == len(texts), "sampling keys must be unique"
     chosen = []
     for kind in sorted({P[t]["kind"] for t in texts}):
         chosen.append(rng.choice([t for t in texts if P[t]["kind"] == kind]))
@@ -109,8 +137,9 @@ def main():
     if attrs != set(ATTR_LIST):
         sys.exit(f"sample misses attributes {sorted(set(ATTR_LIST) - attrs)}; stop (sampling seed {SAMPLING_SEED})")
     items = [dict(id=f"M{i + 1:03d}", **P[t]) for i, t in enumerate(chosen)]
-    os.makedirs(out)
-    open(os.path.join(out, "Instructions_for_raters.txt"), "w").write(INSTRUCTIONS)
+    os.makedirs(send, exist_ok=True)
+    os.makedirs(internal, exist_ok=True)
+    open(os.path.join(internal, "Instructions_for_raters.txt"), "w").write(INSTRUCTIONS)
     for rater in ("A", "B"):
         wb = Workbook()
         ws0 = wb.active
@@ -141,8 +170,8 @@ def main():
         ws.freeze_panes = "B2"
         ws.protection.sheet = True          # locks the item columns against accidental edits; no password
         wb.active = 1
-        wb.save(os.path.join(out, f"Rater_{rater}_ratings.xlsx"))
-    with open(os.path.join(out, "key_DO_NOT_SEND.csv"), "w", newline="") as fh:
+        wb.save(os.path.join(send, f"Rater_{rater}_ratings.xlsx"))
+    with open(os.path.join(internal, "key_DO_NOT_SEND.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=["id", "text", "facts", "attrs", "kind", "seed", "case", "cls"])
         w.writeheader()
         for it in items:
@@ -152,10 +181,11 @@ def main():
     json.dump(dict(sampling_seed=SAMPLING_SEED, n_items=N_ITEMS, test_seeds=list(TEST_SEEDS), per_class=PER_CLASS,
                    pool_unique_texts=len(P), pool_by_kind=dict(Counter(v["kind"] for v in P.values())),
                    sample_by_kind=dict(Counter(it["kind"] for it in items)), sample_by_attribute=dict(Counter(x for it in items for x in it["attrs"])),
-                   items_sha256=digest, clear_options=CLEAR, natural_options=NATURAL), open(os.path.join(out, "manifest.json"), "w"), indent=1)
+                   items_sha256=digest, clear_options=CLEAR, natural_options=NATURAL), open(os.path.join(internal, "manifest.json"), "w"), indent=1)
     print(f"pool {len(P)} unique texts, by kind {dict(Counter(v['kind'] for v in P.values()))}")
     print(f"pool {len(P)} unique texts; sample {N_ITEMS}; by kind {dict(Counter(it['kind'] for it in items))}")
-    print(f"by attribute {dict(Counter(x for it in items for x in it['attrs']))}; written to {out}")
+    print(f"by attribute {dict(Counter(x for it in items for x in it['attrs']))}")
+    print(f"workbooks written to {send}\nkey, manifest and instructions written to {internal}")
 
 
 if __name__ == "__main__":

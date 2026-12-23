@@ -8,7 +8,7 @@ used for tests on debugging seeds (2000 and above).
 import json, re, sys, os, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from logic import Formula, ATTRS, ATTR_LIST, greedy_accept, lit_mask, VALID, kernels
-from world import NAMES, POS, NEG, QUERY, surf
+from world import NAMES, POS, NEG, QUERY, surf, article
 from systems import Mem0AUD, FullContext, AppendRAG, KernelWrite, Note, INERT_F
 import mem0_released as R
 
@@ -32,7 +32,7 @@ _PAT = []
 for a in ATTR_LIST:
     for neg, ts in ((False, POS[a]), (True, NEG[a])):
         for t in ts:
-            rx = re.escape(t).replace(r"\{E\}", r"(?P<E>[A-Z][a-z]+)").replace(r"\{V\}", r"(?P<V>[A-Za-z ]+)")
+            rx = re.escape(t).replace(r"\{E\}", r"(?P<E>[A-Z][a-z]+)").replace(r"\{V\}", r"(?P<V>[A-Za-z ]+)").replace(r"\{A\}", r"an?")
             _PAT.append((re.compile("^" + rx + "$"), a, neg))
 _VAL = {(a, surf(v).lower()): v for a in ATTR_LIST for v in ATTRS[a]}
 
@@ -387,7 +387,7 @@ class LLMReaderMixin:
     def probe(self, e, a, v):
         """Yes / no / unknown probe for one atom (used for the atom of the input, so that
         negative inputs can be confirmed)."""
-        st = POS[a][0].format(E=NAMES[e], V=surf(v))
+        st = POS[a][0].format(E=NAMES[e], V=surf(v), A=article(surf(v)))
         q = "Is this statement true: " + st
         ctx = self.notes_for(QUERY[a].format(E=NAMES[e]), e)
         mem = "\n".join(f"[t={n.t:.3f}] {n.text}" for n in sorted(ctx, key=lambda n: n.t))

@@ -6,8 +6,11 @@ Rules implemented (internal plan, reporting rules 1-10):
 - every system, model and encoder present is reported, whatever the direction of its results;
 - added rate = layer minus FullContext with the same model, as a paired per-case difference (same seed and case);
 - 95% percentile intervals from a bootstrap over seeds and from a case-level paired bootstrap;
-- a run (model x encoder) with more than 5% unparsed answers is reported in full, but its added rates are left out
-  of the estimate (column added_excluded);
+- no run and no system is excluded (reporting rule of 23 December 2026): malformed write decisions are part of a
+  system's behaviour and are reported per system and model (column malformed_decision_pct); the earlier 5%
+  unparsed-answer exclusion is retired because option scoring makes unparsed answers impossible. The unparsed counter
+  stays as a check: under option scoring (read_mode score) it must be 0, and any nonzero count is listed as a
+  problem; under the generation robustness reading it is reported descriptively;
 - descriptive label for AppendRAG and Mem0-style on indirect, mixed and joint inputs: "positive" when the seed
   interval of the added consistency rate lies above zero, "not distinguishable from zero" when it includes zero,
   "negative" when it lies below zero; FullContext is "as inconsistent as the layers" when its rate lies inside the
@@ -20,9 +23,9 @@ Rules implemented (internal plan, reporting rules 1-10):
   FullContext (paired per case) is tested by two one-sided tests at 0.05, i.e. its 90% case-level paired bootstrap
   interval is compared with the margin of +/-5 percentage points: inside -> "equivalent within 5 points"; partly
   outside -> "inconclusive"; entirely outside -> "not removed". Per-class results are descriptive only (no label).
-  Both systems are encoder-free, so the test uses the encoder label "none" once per model. If more than 5% of
-  the answers of these two systems are unparsed, the test is reported as excluded. Output: h6_equivalence.csv
-  and a section of table6.md.
+  Both systems are encoder-free, so the test uses the encoder label "none" once per model; it is never excluded.
+  Output: h6_equivalence.csv and a section of table6.md. Checks (completeness, unparsed answers under option
+  scoring) are also written to table6_checks.json.
 """
 import argparse, csv, glob, os, random
 from collections import defaultdict
@@ -33,7 +36,6 @@ LAYERS = ["AppendRAG", "Mem0-style", "KernelWrite (model decides the writes)", "
 REFERENCE = "FullContext"
 LABELLED = ["AppendRAG", "Mem0-style"]
 TARGET_CLASSES = ("indirect", "mixed", "joint")
-UNPARSED_LIMIT = 0.05
 H6_SYSTEM = "KernelWrite (model decides the writes)"
 H6_MARGIN = 5.0          # percentage points, fixed before any real-model test output
 H6_LEVEL = 0.90          # two one-sided tests at 0.05
@@ -140,7 +142,9 @@ def main():
             ans = sum(r["answers"] for r in block)
             unp = sum(r["unparsed"] for r in block)
             run_unparsed = unp / ans if ans else None
-            excluded = run_unparsed is not None and run_unparsed > UNPARSED_LIMIT
+            unp_score = sum(r["unparsed"] for r in block if (r.get("read_mode") or "score") == "score")
+            if unp_score:
+                problems.append(f"{model}/{enc}: {unp_score} unparsed answers under option scoring (must be 0)")
             ref = {(r["seed"], r["case"]): r for r in block if r["system"] == REFERENCE}
             for sysname in [REFERENCE] + LAYERS:
                 srows = [r for r in block if r["system"] == sysname]
@@ -148,7 +152,8 @@ def main():
                     continue
                 rec = dict(model=model, encoder=enc, system=sysname, cases=len(srows),
                            encoder_used="no" if srows[0]["embedder"] == "none" else "yes",
-                           run_unparsed_pct=pct(run_unparsed), added_excluded=excluded and sysname != REFERENCE)
+                           run_unparsed_pct=pct(run_unparsed),
+                           read_mode="/".join(sorted({r.get("read_mode") or "score" for r in srows})))
                 sa, su = sum(r["answers"] for r in srows), sum(r["unparsed"] for r in srows)
                 sd, sb = sum(r["decisions"] for r in srows), sum(r["bad_json"] for r in srows)
                 rec["unparsed_pct"] = pct(su / sa) if sa else None
@@ -183,11 +188,11 @@ def main():
                         s_ci = boot(diffs, mean, a.resamples, rng)
                         c_ci = boot(cases, mean, a.resamples, rng)
                         tag = "added_consistency_" + ("all" if subset == "all" else "imj")
-                        rec[tag + "_pp"] = None if excluded else est
-                        rec[tag + "_seed_ci"] = (None, None) if excluded else (pct(s_ci[0]), pct(s_ci[1]))
-                        rec[tag + "_case_ci"] = (None, None) if excluded else (pct(c_ci[0]), pct(c_ci[1]))
+                        rec[tag + "_pp"] = est
+                        rec[tag + "_seed_ci"] = (pct(s_ci[0]), pct(s_ci[1]))
+                        rec[tag + "_case_ci"] = (pct(c_ci[0]), pct(c_ci[1]))
                         rec[tag + "_n"] = len(allds)
-                        if subset != "all" and sysname in LABELLED and not excluded and s_ci[0] is not None:
+                        if subset != "all" and sysname in LABELLED and s_ci[0] is not None:
                             lo, hi = pct(s_ci[0]), pct(s_ci[1])
                             rec["label"] = "positive" if lo > 0 else ("negative" if hi < 0 else "not distinguishable from zero")
                     fc = [t for t in table if t["model"] == model and t["encoder"] == enc and t["system"] == REFERENCE]
@@ -209,7 +214,6 @@ def main():
         both = kw + list(ref.values())
         sa, su = sum(r["answers"] for r in both), sum(r["unparsed"] for r in both)
         unparsed = su / sa if sa else None
-        excluded = unparsed is not None and unparsed > UNPARSED_LIMIT
         for subset in ["all classes (confirmatory)"] + sorted({r["cls"] for r in kw}):
             cases, seeds = {}, defaultdict(list)
             for r in kw:
@@ -226,7 +230,7 @@ def main():
             c_lo, c_hi = boot(cases, mean, a.resamples, h6rng, level=H6_LEVEL)
             s_lo, s_hi = boot(seeds, mean, a.resamples, h6rng, level=H6_LEVEL)
             confirm = subset.startswith("all")
-            lab = ("excluded (above 5% unparsed)" if excluded else h6_label(pct(c_lo), pct(c_hi))) if confirm else "descriptive only"
+            lab = h6_label(pct(c_lo), pct(c_hi)) if confirm else "descriptive only"
             h6rows.append(dict(model=model, subset=subset, cases=len(ds), discordant=sum(1 for d in ds if d),
                                added_pp=pct(mean(ds)), ci90_case=(pct(c_lo), pct(c_hi)), ci90_seed=(pct(s_lo), pct(s_hi)),
                                unparsed_pct=pct(unparsed), label=lab))
@@ -250,14 +254,16 @@ def main():
     for t in table:
         md.append("| " + " | ".join([t["model"], t["encoder"], t["system"] + (" (encoder not used)" if t["encoder_used"] == "no" else ""), str(t["cases"]),
                                       f2(t["consistency_pct"]) + " " + ci(t["consistency_seed_ci"]),
-                                      ("excluded (run above 5% unparsed)" if t.get("added_excluded") else (f2(t.get("added_consistency_all_pp")) + " " + ci(t.get("added_consistency_all_seed_ci")) + " " + ci(t.get("added_consistency_all_case_ci")))) if t["system"] != REFERENCE else "reference",
-                                      (f2(t.get("added_consistency_imj_pp")) + " " + ci(t.get("added_consistency_imj_seed_ci"))) if t["system"] != REFERENCE and not t.get("added_excluded") else "",
+                                      (f2(t.get("added_consistency_all_pp")) + " " + ci(t.get("added_consistency_all_seed_ci")) + " " + ci(t.get("added_consistency_all_case_ci"))) if t["system"] != REFERENCE else "reference",
+                                      (f2(t.get("added_consistency_imj_pp")) + " " + ci(t.get("added_consistency_imj_seed_ci"))) if t["system"] != REFERENCE else "",
                                       t.get("label", ""), f2(t["unparsed_pct"]), f2(t["malformed_decision_pct"]), f2(t["calls_per_case"]),
                                       "" if t["seconds_per_call"] is None else f"{t['seconds_per_call']:.4f}"]) + " |")
     md.append("")
     md.append("Rows marked 'encoder not used' come from one run per model and are identical in every encoder block. "
               f"Intervals: 95% percentile bootstrap, {a.resamples} resamples, bootstrap seed {a.boot_seed}.")
-    md.append("Completeness: " + ("all systems complete" if not problems else "; ".join(problems)))
+    md.append("Malformed write decisions are reported per system and model; no run or system is excluded. "
+              "Unparsed answers are a check: 0 under option scoring.")
+    md.append("Checks: " + ("all systems complete, no unparsed answer under option scoring" if not problems else "; ".join(problems)))
     if h6rows:
         md += ["", f"H6, equivalence test of {H6_SYSTEM} against FullContext (added answer-level inconsistency, paired per case; "
                    f"two one-sided tests at 0.05 = 90% case-level paired bootstrap interval; margin +/-{H6_MARGIN:g} points; "
@@ -266,9 +272,12 @@ def main():
         for t in h6rows:
             md.append(f"| {t['model']} | {t['subset']} | {t['cases']} | {t['discordant']} | {f2(t['added_pp'])} | {ci(t['ci90_case'])} | {ci(t['ci90_seed'])} | {t['label']} |")
     open(os.path.join(outdir, "table6.md"), "w").write("\n".join(md) + "\n")
+    import json
+    with open(os.path.join(outdir, "table6_checks.json"), "w") as fh:
+        json.dump({"problems": problems, "complete_and_unparsed_zero": not problems}, fh, indent=1)
     print("\n".join(md))
     if problems:
-        print("INCOMPLETE:", len(problems), "problem(s)")
+        print("CHECKS FAILED:", len(problems), "problem(s)")
 
 
 if __name__ == "__main__":

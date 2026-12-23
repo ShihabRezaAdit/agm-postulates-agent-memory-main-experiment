@@ -8,7 +8,9 @@ seven input classes in turn; nothing is run) and requires these labels from tabl
                         -> "equivalent within 5 points"
   planted-inconclusive  12 cases where only KernelWrite violates (5.7 points) -> "inconclusive"
   planted-not-removed   60 cases where only KernelWrite violates (28.6 points) -> "not removed"
-  planted-excluded      as planted-equivalent, but 10% of answers unparsed -> "excluded (above 5% unparsed)"
+  planted-unparsed      as planted-equivalent, but 10% of answers unparsed -> still "equivalent within 5 points" (no run
+                        is excluded since 23 December 2026), and table6_checks.json lists the unparsed answers under
+                        option scoring as a failed check
 Also checks h6_label at the margin boundaries. Exit 0 only if every check passes.
 """
 import csv, os, subprocess, sys, time
@@ -22,10 +24,10 @@ PLAN = {  # model -> (cases where only KernelWrite violates, cases where only Fu
     "planted-equivalent": ({0, 105}, {50, 155}, 0),
     "planted-inconclusive": (set(range(0, 210, 19)), set(), 0),
     "planted-not-removed": (set(range(0, 210, 7)) | set(range(3, 210, 7)), set(), 0),
-    "planted-excluded": ({0, 105}, {50, 155}, 3),
+    "planted-unparsed": ({0, 105}, {50, 155}, 3),
 }
 EXPECT = {"planted-equivalent": "equivalent within 5 points", "planted-inconclusive": "inconclusive",
-          "planted-not-removed": "not removed", "planted-excluded": "excluded (above 5% unparsed)"}
+          "planted-not-removed": "not removed", "planted-unparsed": "equivalent within 5 points"}
 
 
 def main():
@@ -68,6 +70,15 @@ def main():
     for m, want in EXPECT.items():
         g = got.get(m, {})
         check(g.get("label") == want, f"{m}: added {g.get('added_pp')} pp, 90% CI {g.get('ci90_case')} -> {g.get('label')!r} (expected {want!r})")
+    import json
+    chk = json.load(open(os.path.join(out, "table6_checks.json")))
+    check(any("planted-unparsed" in p and "unparsed answers under option scoring" in p for p in chk["problems"]),
+          "table6_checks.json reports the planted unparsed answers under option scoring")
+    check(not any(m in p for p in chk["problems"] for m in ("planted-equivalent", "planted-inconclusive", "planted-not-removed")),
+          "no check problem for the models without unparsed answers")
+    with open(os.path.join(out, "table6.csv"), newline="") as fh:
+        hdr = next(csv.reader(fh))
+    check("added_excluded" not in hdr, "table6.csv has no exclusion column")
     print("output:", out)
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     sys.exit(0 if ok else 1)

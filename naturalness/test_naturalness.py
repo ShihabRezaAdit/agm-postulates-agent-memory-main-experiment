@@ -2,16 +2,19 @@
 
     python naturalness/test_naturalness.py
 
-Everything is written to a temporary folder that is deleted at the end; nothing goes into results_naturalness.
+Everything is written to a temporary folder that is deleted at the end; nothing goes into ../Naturalness_Check.
 Checks: the workbook has 100 blinded items (neutral IDs, no class, system or seed words) and drop-down lists;
 kappa against hand-computed values; import and analysis run on two fake filled sheets; the import stops on a
-missing value, an unknown value and an edited sentence. Exit 0 only if every check passes.
+missing value, an unknown value, an edited sentence and a missing file; the default folders are
+../Naturalness_Check/{1_To_send_to_raters, 2_Returned_ratings, 3_Internal_DO_NOT_SEND}; the split-folder run writes the
+workbooks and the internal files apart, leaves other files in the send folder untouched and refuses a second run.
+Exit 0 only if every check passes.
 """
 import csv, os, random, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, HERE)
-from make_workbook import CLEAR, NATURAL
+from make_workbook import CLEAR, NATURAL, SEND_DIR, RETURNED_DIR, INTERNAL_DIR
 from analyze_ratings import kappa
 
 
@@ -75,6 +78,32 @@ def main():
             r = run(["naturalness/import_ratings.py", "--a", bad, "--b", fb, "--dir", wbdir, "--out", os.path.join(tmp, "x.csv")])
             check(r.returncode == 1 and "IMPORT STOPPED" in r.stdout and not os.path.exists(os.path.join(tmp, "x.csv")),
                   f"import stops on a {name}: {r.stdout.strip().splitlines()[-1].strip()}")
+        # default folders and the split-folder run
+        nc = os.path.normpath(os.path.join(ROOT, "..", "Naturalness_Check"))
+        check([os.path.normpath(d) for d in (SEND_DIR, RETURNED_DIR, INTERNAL_DIR)] ==
+              [os.path.join(nc, x) for x in ("1_To_send_to_raters", "2_Returned_ratings", "3_Internal_DO_NOT_SEND")],
+              "default folders are ../Naturalness_Check/1_To_send_to_raters, 2_Returned_ratings, 3_Internal_DO_NOT_SEND")
+        check('"..", "..", "Naturalness_Check", "3_Internal_DO_NOT_SEND", "ratings_combined.csv"' in open(os.path.join(HERE, "analyze_ratings.py")).read(),
+              "analysis reads ratings_combined.csv from the internal folder by default")
+        sd, idr = os.path.join(tmp, "send"), os.path.join(tmp, "internal")
+        os.makedirs(sd)
+        guide = os.path.join(sd, "Rating_Guide_for_Raters.docx")
+        open(guide, "wb").write(b"FAKE GUIDE")
+        r = run(["naturalness/make_workbook.py", "--send-dir", sd, "--internal-dir", idr])
+        check(r.returncode == 0 and sorted(os.listdir(sd)) == ["Rater_A_ratings.xlsx", "Rater_B_ratings.xlsx", "Rating_Guide_for_Raters.docx"]
+              and sorted(os.listdir(idr)) == ["Instructions_for_raters.txt", "key_DO_NOT_SEND.csv", "manifest.json"],
+              "split run: workbooks in the send folder, key, manifest and instructions in the internal folder")
+        check(open(guide, "rb").read() == b"FAKE GUIDE", "other files in the send folder are left untouched")
+        same = [r_[:3] for r_ in load_workbook(os.path.join(sd, "Rater_A_ratings.xlsx"))["Ratings"].iter_rows(min_row=2, values_only=True)]
+        check(same == [r_[:3] for r_ in rows], "split run gives the same items as the one-folder run")
+        before = os.path.getmtime(os.path.join(sd, "Rater_A_ratings.xlsx"))
+        r = run(["naturalness/make_workbook.py", "--send-dir", sd, "--internal-dir", idr])
+        check(r.returncode != 0 and "refused" in (r.stdout + r.stderr) and os.path.getmtime(os.path.join(sd, "Rater_A_ratings.xlsx")) == before,
+              "a second run is refused and overwrites nothing")
+        r = run(["naturalness/import_ratings.py", "--a", fa, "--b", fb, "--dir", idr])
+        check(r.returncode == 0 and os.path.exists(os.path.join(idr, "ratings_combined.csv")), "import with the key from the internal folder")
+        r = run(["naturalness/import_ratings.py", "--a", os.path.join(tmp, "nope.xlsx"), "--b", fb, "--dir", idr, "--out", os.path.join(tmp, "y.csv")])
+        check(r.returncode == 1 and "file not found" in r.stdout and not os.path.exists(os.path.join(tmp, "y.csv")), "import stops on a missing returned file")
     finally:
         shutil.rmtree(tmp)
     check(not os.path.exists(tmp), "fake sheets and their outputs deleted")

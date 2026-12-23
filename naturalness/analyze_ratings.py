@@ -1,6 +1,7 @@
 """Descriptive analysis of the naturalness check (nothing in the study depends on it).
 
-    python naturalness/analyze_ratings.py [--combined results_naturalness/ratings_combined.csv] [--out <folder>]
+    python naturalness/analyze_ratings.py [--combined <csv>] [--out <folder>]
+    (default --combined: ../Naturalness_Check/3_Internal_DO_NOT_SEND/ratings_combined.csv, relative to Experiment_Code)
 
 Per question: distribution of the answers per rater and over both raters (the answers are categories, so no mean is
 given). Agreement between the two raters: raw percent agreement, and Cohen's kappa, which corrects for the agreement
@@ -46,7 +47,7 @@ def boot(a, b, f, n=2000, seed=20261222):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--combined", default=os.path.join(HERE, "..", "results_naturalness", "ratings_combined.csv"))
+    ap.add_argument("--combined", default=os.path.join(HERE, "..", "..", "Naturalness_Check", "3_Internal_DO_NOT_SEND", "ratings_combined.csv"))
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     rows = list(csv.DictReader(open(a.combined)))

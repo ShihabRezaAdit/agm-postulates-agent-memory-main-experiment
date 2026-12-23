@@ -57,17 +57,23 @@ summed log-probability after the prompt; the length-normalised winner is stored 
 `python llm/test_option_scoring.py` (needs torch and transformers; CPU, seconds).
 
 ## Job arrays (real-model runs on ARCC2)
-One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks (default 4) cover all
-TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Each task writes a timing record
+One array task = one H200 with P processes (default 2), each on its own shard; TASKS tasks cover all
+TASKS x P shards; task t runs shards t, t+TASKS, ... Tasks never merge. Every main run of a model runs entirely on
+gpu-h200. The two main-run scripts carry placeholders for `--time`, `--array` and `TASKS` and cannot be submitted
+until they are filled from the trial timings with `python llm/plan_array.py` (formula in its header). Each task writes a timing record
 (`results_llm/<tag>/timing/*.json`: seconds per call by kind, wall time, calls per wall second) so that tasks with
 different P can be compared.
-    sbatch slurm/array_qwen3_8b_minilm.slurm                       # array 0-3, P=2
+    python llm/plan_array.py --rows results_llm/<trial tag> --rows results_llm/<Mem0 trial tag> --tasks 4 --p 2
+    sbatch slurm/array_qwen3_8b_minilm.slurm                       # after the placeholders are filled
     sbatch --array=2 slurm/array_qwen3_8b_minilm.slurm             # resume one task (same TASKS and P)
     sacct -X -j <array job ID> --format=JobID,State,Elapsed        # all tasks COMPLETED before the merge
     module load python/3.11.11 && source /N/lustre/project/proj-606/rezamb/venv169/bin/activate
     python llm/merge_shards.py --tag main --model qwen3-8b --embedder minilm --seed-start 1000 --seeds 5
     python llm/table6.py --tag main                                # after both models are merged
 The merge is a command run on the login node (a few seconds, no GPU), not a dependent job.
+Trial health check: `python llm/trial_check.py --tag <tag> --expected-cases 7 [--systems ...]` (end of the trial job):
+fails only on unparsed answers under option scoring, KernelWrite (model decides the writes) malformed decisions above
+5%, or missing rows; malformed decisions of the other systems are reported. No run is excluded in `llm/table6.py`.
 
 Changes from the starting code are listed in `CHANGELOG.md`.
 
@@ -81,8 +87,10 @@ messages where the package's extracted facts match the facts given to the re-imp
 offline, network guard). Output folders need file deletion (SQLite journals of the package's stores).
 
 ## Naturalness check of generated messages
-    python naturalness/make_workbook.py            # results_naturalness/: two rater workbooks, instructions, key
-    python naturalness/import_ratings.py --a <filled A> --b <filled B>
-    python naturalness/analyze_ratings.py
+    python naturalness/make_workbook.py            # workbooks -> ../Naturalness_Check/1_To_send_to_raters/,
+                                                   # key, manifest, instructions -> ../Naturalness_Check/3_Internal_DO_NOT_SEND/
+    python naturalness/import_ratings.py           # reads ../Naturalness_Check/2_Returned_ratings/Rater_{A,B}_ratings.xlsx
+    python naturalness/analyze_ratings.py          # reads ratings_combined.csv in 3_Internal_DO_NOT_SEND/
     python naturalness/test_naturalness.py         # fake filled sheets in a temporary folder, deleted afterwards
+    # (results_naturalness/ holds superseded workbooks: do not send)
 

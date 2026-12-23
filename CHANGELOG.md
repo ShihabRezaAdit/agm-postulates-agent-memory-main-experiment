@@ -147,6 +147,41 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (article fix in the case generator; exact-reasoner rerun results_repro_v4)
+
+- `world.py`: the indefinite article before a value word is chosen from the following word (`article()`; "an
+  omnivore diet", "a vegan diet") in both diet templates (positive and negative) and in the background notes
+  ("{E}'s sister follows ... diet", "covered ... shift"). `_fill` draws its random values in the same order as
+  before, so the same notes are drawn. Case structure is unchanged; 1,559 of 92,321 texts change, each only
+  "a" -> "an" before a vowel.
+- `retrieval.py` (IDF reference corpus) and `llm/llm_backend.py` (text parser accepts "a" or "an"; probe statement)
+  fill the new article placeholder.
+- `test_case_determinism.py`: now also checks the fingerprint against EXPECTED =
+  `329 c6e3b041c8291a268994119f0f612a360294e92402ee8438c5c634bbd0f4a831` (before: `329 2aefdb91...0817`); pointing
+  it at the old world.py fails, as it should.
+- `naturalness/make_workbook.py`: the pool is sorted by the text with the article change undone (`sampling_key`),
+  so seed 20261222 draws the same 100 items in the same order; only M004 and M005 read "an omnivore" now.
+  Workbooks regenerated into `../Naturalness_Check/` (items SHA-256 60ef1338...).
+- Rerun of the exact-reasoner suite into `results_repro_v4/`; comparison with v3 in
+  `results_repro_v4/COMPARISON_WITH_V3.md` (Full-context agent and exact KernelWrite unchanged; differences only in
+  text-dependent systems).
+- Tests: test_logic, test_case_determinism, test_window_flag, llm/test_reading, llm/test_sharding, llm/test_array,
+  llm/test_h6, llm/test_trial_check, naturalness/test_naturalness ALL PASS on the laptop. llm/test_option_scoring
+  (needs torch) and llm/test_package_check (needs mem0ai and openai) cannot run on the laptop; run them on ARCC2.
+
+## 23 December 2026 (naturalness check folders)
+
+- `naturalness/make_workbook.py`: by default writes the two rater workbooks to `../Naturalness_Check/1_To_send_to_raters/`
+  and the key, manifest and instruction text to `../Naturalness_Check/3_Internal_DO_NOT_SEND/` (paths relative to
+  Experiment_Code, outside the repository). Refuses the run if any of these files already exists; other files in the
+  send folder (the rating guide) are never touched. `--out <new folder>` keeps the one-folder mode for tests.
+- `naturalness/import_ratings.py`: `--a`/`--b` default to `../Naturalness_Check/2_Returned_ratings/Rater_A_ratings.xlsx`
+  and `Rater_B_ratings.xlsx`, `--dir` (key and output) to `3_Internal_DO_NOT_SEND/`; stops with a clear message if a
+  returned file is missing. `naturalness/analyze_ratings.py` reads `ratings_combined.csv` from the internal folder.
+- `naturalness/test_naturalness.py`: new checks for the default folders, the split run, the untouched guide, the
+  refused second run, import from the internal folder and a missing returned file (ALL PASS).
+- `results_naturalness/` is superseded (note `SUPERSEDED_DO_NOT_SEND.txt`); it is gitignored and may be deleted.
+
 ## 23 December 2026 (check against the released mem0ai package; naturalness workbook)
 - `llm/package_check_mem0.py` (new): feeds the history and test input of each case, message by message, to the
   released mem0ai 1.0.0 (`Memory.add`, infer=True: its own fact-extraction and update prompts and control flow,
@@ -225,3 +260,30 @@ Decisions (PM, delegated by the user):
   identical (9 files, 196,552 rows, keys matched one to one), diagnostic.json and all five tables byte-identical;
   summary.json differs only in the 15th-16th significant digit of three `shown` means (row order of the merged
   parts differs: 3 parts of main instead of 2). `results_repro_v2/` is unchanged.
+
+## 23 December 2026 (reporting rule for malformed decisions; main-run arrays on gpu-h200 prepared, not submitted)
+- `llm/table6.py`: no run or system is excluded any more (reporting rule decided 23 December 2026): the 5%
+  unparsed-answer exclusion, the `added_excluded` column and the H6 "excluded" label are removed; added rates and
+  H6 labels are always computed. The unparsed counter stays as a check: unparsed answers in rows read by option
+  scoring must be 0 and are otherwise listed as a problem (also in the new `table6_checks.json`); rows read by
+  generation (robustness check) report them descriptively. Malformed decisions stay in `malformed_decision_pct`,
+  per system and model. New column `read_mode`.
+- `llm/trial_check.py` (new): the trial health check. Fails only on unparsed answers above 0% under option scoring,
+  KernelWrite (model decides the writes) malformed decisions above 5%, or missing or duplicated rows (with
+  `--systems` for a trial of some systems only); prints every system's malformed decisions as reported values and
+  the model seconds per case (input of the array time formula).
+- `slurm/trial_qwen3_8b.slurm`: the inline pass/fail block (5% for every system) is replaced by
+  `llm/trial_check.py`. The running trials 4332439 and 4332497 are not affected (ARCC2 is not pulled until they end).
+- `llm/test_h6.py`: the planted "excluded" model becomes "planted-unparsed": its H6 label is computed as usual and
+  the unparsed answers are reported as a failed check; no exclusion column. ALL PASS.
+- `llm/test_trial_check.py` (new): mock trial (five systems, debugging seed 2000, TF-IDF retriever) and planted
+  copies (Mem0-style 40% malformed passes and is reported; KernelWrite 10% malformed fails; an unparsed answer under
+  option scoring fails and is listed by table6; unparsed answers under generation pass; a missing or duplicated row
+  fails; a Mem0-only trial passes with `--systems Mem0-style`). ALL PASS. test_sharding, test_array and
+  test_reading still ALL PASS.
+- `llm/plan_array.py` (new): time limit and task count of the main-run arrays from trial timings:
+  N = TASKS x P, n_max = ceil(210 / N), wall = n_max x c x s(P), --time = wall x 1.5 + 0.5 h (whole hours up);
+  c = model seconds per case summed over the five systems, s(P) = P unless measured.
+- `slurm/array_qwen3_8b_minilm.slurm`, `slurm/array_llama31_8b_minilm.slurm`: gpu-h200 for every main run of the
+  model; `--time`, `--array` and `TASKS` are marked placeholders (sbatch rejects them, and a guard stops the job if
+  TASKS is not a number) until filled from the trial timings. Not submitted.
