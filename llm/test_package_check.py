@@ -71,8 +71,10 @@ print(t.MEM0_TELEMETRY, t.client_telemetry.posthog.disabled, ','.join(blocked), 
     import re as _re
     thr = [int(x) for x in _re.findall(r"threads (\d+)", r.stdout)]
     rss = [int(x) for x in _re.findall(r"; RSS (\d+) MB", r.stdout)]
-    check(len(rss) == 2 and len(thr) >= 2 and max(thr) <= 10 and rss[1] - rss[0] < 20,
-          f"host memory line per case; threads stay bounded ({thr}) and RSS does not grow by case ({rss} MB)")
+    # threads: growth over the first memory line (printed after the model is loaded and 50 messages are done; torch
+    # alone runs about 30 threads on a GPU node), at most +10; RSS: growth from case 1 to case 2 under 20 MB
+    check(len(rss) == 2 and len(thr) >= 2 and max(thr) - thr[0] <= 10 and rss[1] - rss[0] < 20,
+          f"host memory line per case; threads stay within +10 of the first line ({thr}) and RSS does not grow by case ({rss} MB)")
     print("   ", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-400:])
     s = run(["llm/package_check_summary.py", "--tag", t1, "--out", a.out, "--expected-cases", "2"])
     summ = json.load(open(os.path.join(a.out, t1, "summary.json")))

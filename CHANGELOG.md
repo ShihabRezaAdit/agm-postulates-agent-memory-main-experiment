@@ -147,6 +147,28 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (mem0ai thread check fixed; KernelWrite diagnosis for Phi-4-mini prepared)
+
+- mem0ai debugging job 4332945 (commit 4e090bc) failed only the new host-memory check: threads 33 on every line (torch's
+  own threads on the GPU node), RSS flat at 770 MB. `llm/test_package_check.py`: threads may grow at most 10 over the
+  first memory line (printed after the model is loaded and 50 messages are done); the RSS check is unchanged. The
+  ARCC2 pattern passes and the thread growth seen before the fix still fails (checked on both lists).
+- Phi-4-mini smoke job 4332872 failed the KernelWrite gate (malformed 289/381 = 75.9%, limit 5%; Mem0-style 0.5%, reader
+  checks passed, 594.9 s per case). PM decision: no parser or prompt change yet (Qwen and Llama main runs use the
+  current parser; any change must be uniform); the Phi full array is not submitted.
+- `llm/analyze_kernel_raw.py` (new): classifies KernelWrite decision replies from saved raw outputs with the current
+  parser's rule (malformed exactly when llm_backend's parse raises): truncated at the reply limit, empty, no JSON
+  object, wrong keys, more than one JSON object, invalid JSON (with a hint); flags for code fences and prose before or
+  after; examples; and the effect of one candidate uniform fix (the first object decodable from a "{" with a list
+  under "memory"): replies it would recover and replies it would read differently. `llm/test_analyze_kernel_raw.py`
+  (new): synthetic replies of every type; ALL PASS.
+- On the Qwen3-8B diagnosis raw outputs of 22 December (seed 2001, the earlier KernelWrite prompt that listed every
+  memory): 376 decisions, 38 malformed (10.1%), all truncated at the 256-token limit; the candidate fix recovers none
+  and reads none of the 338 parsed replies differently.
+- `slurm/diag_kernel_raw.slurm` (new): KernelWrite only, debugging seed 2002, first 2 cases, --save-raw, two processes
+  on one H200, then the classification; MODEL defaults to phi4-mini (qwen3-8b or llama3.1-8b for the comparison on the
+  current prompt); GIT_COMMIT required; --nice=100. Mock run of the same command: 381 decisions, all parsed.
+
 ## 23 December 2026 (package checks never read a .env file)
 
 - A-Mem tests on ARCC2 (commit 35e9273; SQLite and pinned commit now pass) failed in the two mock runs: litellm, imported
