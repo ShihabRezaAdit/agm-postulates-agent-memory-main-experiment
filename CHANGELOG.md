@@ -147,6 +147,28 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 24 December 2026 (KernelWrite raw diagnoses read; A-Mem check summarised)
+
+- KernelWrite (model decides the writes), debugging seed 2002, 2 cases, 381 decisions each, current prompt and parser
+  (jobs 4332977-4332979): Phi-4-mini 289 malformed (75.9%): 242 "no JSON object" (all a fenced empty array []),
+  28 "more than one JSON object" and 13 "wrong keys" (a fenced array of event objects instead of {"memory": [...]}),
+  6 truncated at 256 tokens. Qwen3-8B 6 malformed (1.6%), all truncated. Llama-3.1-8B-Instruct 381 malformed (100%),
+  all truncated at 256 tokens: 364 replies start with Python code (```python ... class MemoryStore ...); no parser
+  reads them. Candidate fix A (first decodable object with a "memory" list) recovers 0 for Phi and Qwen and 2 for Llama.
+- `llm/analyze_kernel_raw.py`: candidate fix B for the report (tried only where the current parser fails: a reply that
+  is, apart from code fences and white space, exactly one JSON array of objects is read as the memory list); flags
+  ignore the array brackets. On the raw replies: Phi 283 of 289 recovered (242 empty arrays), Qwen 0 of 6, Llama 0 of
+  381, Qwen 22 December (seed 2001) 0 of 38; it reads no reply the current parser reads differently (by construction).
+  `llm/test_analyze_kernel_raw.py`: fenced array, fenced empty array, array inside code (not read); ALL PASS.
+  Nothing is applied to llm_backend; PM decision pending.
+- A-Mem check, Qwen3-8B, test seed 1000, 20 cases, 3,756 messages (jobs 4332958, 4332959; summary computed on the laptop
+  copy from the four shard files, no merge needed): content events 100%, link decisions 5.4% (exact set per message),
+  both 5.4%: below the 90% rule, the name stays "A-Mem-style". Package evolution calls 3,736 (strengthen 3,726,
+  update_neighbor 10), malformed replies 0, neighbour tag/context rewrites 30, all 30 outside the retrieved neighbours
+  (released neighbour-selection quirk), retrieval overlap 79.6%. Descriptive (not a test): both sides link on most
+  messages (package 3,726, ours 3,465), 2.64 and 2.89 links per message; on the 3,459 messages where both link the
+  mean Jaccard overlap is 0.27. Debugging run (seed 2003, 2 cases): content 100%, links 5.6%.
+
 ## 23 December 2026 (mem0ai thread check fixed; KernelWrite diagnosis for Phi-4-mini prepared)
 
 - mem0ai debugging job 4332945 (commit 4e090bc) failed only the new host-memory check: threads 33 on every line (torch's

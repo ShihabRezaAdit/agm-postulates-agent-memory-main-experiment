@@ -17,7 +17,9 @@ Each malformed reply gets one type, in this order:
   invalid JSON                   anything else that does not decode (with a hint: single quotes, trailing comma,
                                  comment, unescaped newline, other)
 Independent flags on every reply: code fences, prose before the first "{", prose after the last "}".
-Candidate uniform fix (not applied anywhere; for the report only): take the first JSON object, in reading order, that
+Candidate fix B (added 24 December 2026, also for the report only): where the current parser fails, a reply that
+is, apart from code fences and white space, exactly one JSON array of objects is read as the memory list.
+Candidate uniform fix A (not applied anywhere; for the report only): take the first JSON object, in reading order, that
 decodes from a "{" (json.JSONDecoder.raw_decode) and has a list under "memory". For every reply the report gives:
 recovered (malformed now, parsed by the candidate) and changed (parsed now, but the candidate reads different events),
 so the effect on runs made with the current parser can be judged.
@@ -46,6 +48,22 @@ def candidate_parse(text):
             continue
         if isinstance(obj, dict) and isinstance(obj.get("memory"), list):
             return obj["memory"]
+    return None
+
+
+def bare_list_parse(text):
+    """Second candidate, used only where the current parser fails: the reply is, apart from code fences and white
+    space, exactly one JSON array whose items are all objects; it is read as the memory list ([] = nothing changes).
+    Code, prose or anything else around the array is not read."""
+    t = text.strip()
+    t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+    t = re.sub(r"\s*```$", "", t).strip()
+    try:
+        obj = json.loads(t)
+    except ValueError:
+        return None
+    if isinstance(obj, list) and all(isinstance(x, dict) for x in obj):
+        return obj
     return None
 
 
@@ -78,8 +96,8 @@ def classify(r):
     cand = candidate_parse(text)
     first, last = text.find("{"), text.rfind("}")
     flags = dict(code_fences="```" in text,
-                 prose_before=first > 0 and bool(re.sub(r"```(json)?", "", text[:first]).strip()),
-                 prose_after=last >= 0 and bool(re.sub(r"```", "", text[last + 1:]).replace("<|end|>", "").strip()))
+                 prose_before=first > 0 and bool(re.sub(r"```(json)?|[\[\s]", "", text[:first])),
+                 prose_after=last >= 0 and bool(re.sub(r"```|[\]\s]", "", text[last + 1:]).replace("<|end|>", "")))
     if err is None:                      # the backend counts a reply as malformed only when this raises
         return None, flags, cand, cur
     if r.get("hit_token_limit"):
@@ -120,7 +138,7 @@ def load(paths, model):
 def analyse(recs, examples=3, width=300):
     rep = dict(replies=len(recs), malformed=0, types=collections.Counter(), flags=collections.Counter(),
                flags_malformed=collections.Counter(), recovered_by_candidate=0, changed_by_candidate=0,
-               truncated_recoverable=0, examples=collections.defaultdict(list), changed_examples=[],
+               truncated_recoverable=0, recovered_by_bare_list=0, recovered_bare_list_empty=0, examples=collections.defaultdict(list), changed_examples=[],
                max_new_tokens=sorted({r.get("max_new_tokens") for r in recs}, key=str),
                new_tokens_malformed=[], models=sorted({r.get("model") for r in recs}))
     cut = lambda s: (s or "").replace("\n", "\\n")[:width]
@@ -140,6 +158,10 @@ def analyse(recs, examples=3, width=300):
             continue
         rep["malformed"] += 1
         rep["types"][t] += 1
+        bl = bare_list_parse(r.get("text") if r.get("text") is not None else (r.get("raw") or ""))
+        if bl is not None:
+            rep["recovered_by_bare_list"] += 1
+            rep["recovered_bare_list_empty"] += bl == []
         rep["new_tokens_malformed"].append(r.get("new_tokens"))
         if cand is not None:
             rep["recovered_by_candidate"] += 1
@@ -165,6 +187,10 @@ def print_report(rep, label):
     print(f"candidate fix (first decodable object with a 'memory' list): recovers {rep['recovered_by_candidate']} of {m} "
           f"malformed ({rep['truncated_recoverable']} of them truncated); changes {rep['changed_by_candidate']} of {n - m} "
           f"replies the current parser reads")
+    print(f"candidate fix B (only where the current parser fails: the whole reply, apart from code fences, is one JSON "
+          f"array of objects, read as the memory list): recovers {rep['recovered_by_bare_list']} of {m} malformed "
+          f"({rep['recovered_bare_list_empty']} of them the empty array); changes none of the replies the current "
+          f"parser reads (it is tried only after the current parser fails)")
     for t, exs in rep["examples"].items():
         print(f"examples, {t}:")
         for e in exs:
