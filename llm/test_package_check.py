@@ -68,6 +68,11 @@ print(t.MEM0_TELEMETRY, t.client_telemetry.posthog.disabled, ','.join(blocked), 
     base = ["llm/package_check_mem0.py", "--model", "mock", "--seed-start", "2003", "--out", a.out]
     t1 = f"pkgtest_{stamp}_full"
     r = run(base + ["--cases", "2", "--tag", t1])
+    import re as _re
+    thr = [int(x) for x in _re.findall(r"threads (\d+)", r.stdout)]
+    rss = [int(x) for x in _re.findall(r"; RSS (\d+) MB", r.stdout)]
+    check(len(rss) == 2 and len(thr) >= 2 and max(thr) <= 10 and rss[1] - rss[0] < 20,
+          f"host memory line per case; threads stay bounded ({thr}) and RSS does not grow by case ({rss} MB)")
     print("   ", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-400:])
     s = run(["llm/package_check_summary.py", "--tag", t1, "--out", a.out, "--expected-cases", "2"])
     summ = json.load(open(os.path.join(a.out, t1, "summary.json")))

@@ -13,12 +13,18 @@
 # has no read contexts to save. mem0ai 1.0.0 is installed in venv169 on ARCC2.
 # Submit from the repository on the login node:
 #   sbatch --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/pkgcheck_mem0_test_qwen3_8b.slurm
+# Host memory (23 December 2026): job 4332868 (--mem=48G) was killed for host memory after 41 min. Fixed in
+# llm/package_check_mem0.py: one serving thread for the endpoint (was one thread per model call), one shared disabled
+# PostHog client (the package made a new client with a background thread per telemetry event), each case's Memory
+# closed (both Qdrant clients, the history database) and collected. Measured on the mock and on a tiny CPU model: RSS
+# flat at about 0.9 GB over 4 cases, threads 3-6 (before: +17 to +30 MB and about 240-565 threads per case). The real
+# model's peak is not measured yet (to be set from the debugging job's peak): an RSS line every 50 messages and per case. --mem 64G.
 #SBATCH --job-name=agm-pkgcheck-mem0-test
 #SBATCH --account=proj-606
 #SBATCH --partition=gpu-h200
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=48G
+#SBATCH --mem=64G
 #SBATCH --time=12:00:00
 #SBATCH --array=0-3
 #SBATCH --export=ALL

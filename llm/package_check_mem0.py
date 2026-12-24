@@ -36,7 +36,7 @@ the package's extracted facts, the facts given to the re-implementation, facts_m
 agreement), llm_<...>.jsonl (every request to the endpoint), and provenance_<...>.json. Summary:
 llm/package_check_summary.py --tag <tag>.
 """
-import argparse, datetime, json, os, sys, threading, time
+import argparse, datetime, gc, json, os, sys, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, ROOT)
@@ -142,7 +142,7 @@ class Endpoint:
     """OpenAI-compatible chat-completions endpoint on 127.0.0.1 serving one model, one request at a time; every
     request and reply is logged. Requests are decoded greedily whatever temperature they ask for."""
     def __init__(self, backend, log_path):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from http.server import BaseHTTPRequestHandler, HTTPServer
         self.backend, self.lock, self.log = backend, threading.Lock(), open(log_path, "a", encoding="utf-8")
         ep = self
 
@@ -177,7 +177,9 @@ class Endpoint:
                 self.wfile.write(out)
 
         self.context, self.recent = {}, []
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        # One serving thread, requests handled one at a time (they were serialised by ep.lock already): every model
+        # call runs on the same thread, instead of a new thread per request (host memory growth on ARCC2, job 4332868).
+        self.server = HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -202,10 +204,53 @@ class EndpointModel:
         return r.choices[0].message.content or ""
 
 
+def memory_line():
+    """Host memory of this process (Linux /proc): resident set now, its peak, and the number of threads."""
+    st = {}
+    try:
+        for line in open("/proc/self/status"):
+            k, _, v = line.partition(":")
+            st[k] = v.strip()
+    except OSError:
+        return "RSS n/a"
+    mb = lambda k: int(st.get(k, "0 kB").split()[0]) // 1024
+    return f"RSS {mb('VmRSS')} MB, peak {mb('VmHWM')} MB, threads {st.get('Threads', '?')}"
+
+
 # ---------------------------------------------------------------- the two stores
+def quiet_telemetry():
+    """mem0ai 1.0.0 builds a new PostHog client (with its own background thread, never shut down) for every telemetry
+    event: on every add, search and get_all. With MEM0_TELEMETRY=False each client is disabled and sends nothing, but the
+    threads and clients pile up (about 565 threads per case in the mock). Every client the package asks for is replaced
+    by one shared client that is disabled, synchronous (no background thread) and never sends. Telemetry has no effect
+    on memories or replies, so the package's results are unchanged. Call before the first Memory is built."""
+    import mem0.memory.telemetry as T
+    if T.MEM0_TELEMETRY:
+        raise RuntimeError("MEM0_TELEMETRY must be False before mem0 is imported")
+    if getattr(T, "_pkgcheck_shared", None) is None:
+        T._pkgcheck_shared = T.Posthog(project_api_key=T.PROJECT_API_KEY, host=T.HOST, disabled=True, sync_mode=True, send=False)
+        T.Posthog = lambda *a, **k: T._pkgcheck_shared
+    return T._pkgcheck_shared
+
+
+def close_package_memory(m):
+    """Releases one case's Memory: both local Qdrant clients (the store and the package's telemetry collection), the
+    SQLite history database, and the object itself."""
+    for vs in (getattr(m, "vector_store", None), getattr(m, "_telemetry_vector_store", None)):
+        try:
+            vs.client.close()
+        except Exception:
+            pass
+    try:
+        m.db.close()
+    except Exception:
+        pass
+
+
 def make_package_memory(url, model_name, enc, folder):
     from mem0 import Memory
     import mem0
+    quiet_telemetry()
     assert mem0.__version__ == MEM0_VERSION or __import__("importlib.metadata").metadata.version("mem0ai") == MEM0_VERSION, \
         "mem0ai version differs from the internal plan"
     cfg = {
@@ -398,15 +443,21 @@ def main():
                                      package_returned_events=ret_ev, ours_malformed=ours_malformed, package_malformed=pkg_malformed,
                                      package_update_called=bool(up), agree=agree), ensure_ascii=False) + "\n")
             fh.flush()
+            if (i + 1) % 50 == 0:
+                print(f"  seed {seed} case {case['id']} message {i + 1}/{len(msgs)}: {memory_line()}", flush=True)
         fh.write(json.dumps(dict(seed=seed, case=case["id"], case_complete=True, messages=len(msgs))) + "\n")
         fh.flush()
-        try:
-            pkg.vector_store.client.close()
-        except Exception:
-            pass
-        print(f"case seed {seed} id {case['id']} ({case['cls']}): {len(msgs)} messages done; running agreement {n_agree}/{n_msgs}")
+        close_package_memory(pkg)
+        del pkg, s
+        ours_llm.log.records.clear()            # per-call timing of our side is not used by the check
+        if hasattr(backend, "records"):
+            backend.records.clear()
+        gc.collect()
+        print(f"case seed {seed} id {case['id']} ({case['cls']}): {len(msgs)} messages done; running agreement {n_agree}/{n_msgs}; "
+              f"{memory_line()}", flush=True)
     fh.close()
     prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), messages=n_msgs, agreeing=n_agree,
+                host_memory_at_end=memory_line(),
                 network_attempts_blocked=len(guard.BLOCKED), blocked_hosts=sorted({h for h, _ in guard.BLOCKED}))
     json.dump(prov, open(prov_path, "w"), indent=1)
     print(f"messages {n_msgs}, agreeing {n_agree}; outside connections blocked: {len(guard.BLOCKED)} {sorted({h for h, _ in guard.BLOCKED})}")

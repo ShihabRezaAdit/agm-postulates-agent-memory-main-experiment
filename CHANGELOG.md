@@ -147,6 +147,29 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (mem0ai package check: host memory)
+
+- Debugging job 4332868 (gpu-h200, --mem=48G, commit 989fb4f) was killed for host memory (oom_kill) after 41 min, after
+  every package-check test had passed; its log warned of many active PostHog clients. The test array 4332869 was
+  cancelled by the user.
+- Found on the mock and on a tiny CPU transformers model behind the in-process endpoint (4 cases): mem0ai 1.0.0 makes a
+  new PostHog client, each with a background thread that is never shut down, for every telemetry event (every add,
+  search and get_all: about 565 threads per case in the mock; RSS +30 MB per case), and the endpoint ran every model
+  call on a new thread (ThreadingHTTPServer); the case's Memory was closed only partly (store client only). The ARCC2
+  growth itself (above 48 GB in 41 min) is not reproduced on CPU; one thread per model call on the GPU is the
+  remaining suspect, and the fix removes it.
+- `llm/package_check_mem0.py`: the endpoint serves on one thread (requests were already serialised by its lock); every
+  PostHog client the package asks for is one shared client, disabled, synchronous and never sending (telemetry is off
+  and has no effect on memories or replies); each case's Memory is closed (store and telemetry Qdrant clients, history
+  database) and collected, with the per-call timing lists cleared; a host-memory line (RSS, peak, threads) every 50
+  messages and per case, and at the end in the provenance. Outputs unchanged: on the mock (4 full cases, 751 messages)
+  the events file is byte-identical and every endpoint request identical apart from timing. After the fix RSS stays at
+  about 0.9 GB with 3-6 threads over 4 cases (mock and tiny model). The A-Mem check uses the same endpoint.
+- `llm/test_package_check.py`: checks the host-memory line per case, bounded threads and no RSS growth by case (the
+  version before the fix has 580 threads after one case, so the check fails on it). ALL PASS; A-Mem tests ALL PASS.
+- `slurm/pkgcheck_mem0_debug_qwen3_8b.slurm`, `slurm/pkgcheck_mem0_test_qwen3_8b.slurm`: --mem 64G (the real model's peak
+  is measured by the debugging job's RSS lines; the test array's value to be revised from it).
+
 ## 23 December 2026 (A-Mem check: SQLite for Chroma on ARCC2; pinned-commit test)
 
 - On ARCC2, venv169amem passed pip check and recorded the pinned commit, but the A-Mem tests failed: Chroma refuses
