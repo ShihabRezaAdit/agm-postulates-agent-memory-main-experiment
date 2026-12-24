@@ -61,6 +61,26 @@ def offline_env():
     return net_guard
 
 
+def swap_sqlite():
+    """Chroma refuses an SQLite older than 3.35.0, and ARCC2's python/3.11.11 has an older one. In this A-Mem code path
+    only, before chromadb is first imported, the sqlite3 module is replaced by pysqlite3 (pysqlite3-binary, which ships
+    its own SQLite; requirements-amem.txt) when it is installed. Without it the standard module is kept if it is new
+    enough, else the run stops. Returns (module name, SQLite version) for the provenance."""
+    if "chromadb" in sys.modules:
+        raise RuntimeError("swap_sqlite must run before chromadb is imported")
+    try:
+        import pysqlite3
+    except ImportError:
+        import sqlite3
+        if sqlite3.sqlite_version_info < (3, 35, 0):
+            sys.exit(f"stopped: SQLite {sqlite3.sqlite_version} is older than chromadb needs (3.35.0) and pysqlite3 is not "
+                     f"installed (pip install -r requirements-amem.txt -c requirements-gpu.lock.txt)")
+        return "sqlite3", sqlite3.sqlite_version
+    sys.modules["sqlite3"] = pysqlite3
+    sys.modules["sqlite3.dbapi2"] = pysqlite3.dbapi2
+    return "pysqlite3", pysqlite3.sqlite_version
+
+
 def installed_commit():
     """Commit of the installed agentic-memory package from pip's direct_url.json (None if not installed from git)."""
     import importlib.metadata as md
@@ -193,6 +213,7 @@ def main():
         sys.exit(f"refused: installed agentic-memory commit {commit}, the plan fixes {AMEM_COMMIT}")
     outdir = os.path.abspath(os.path.join(a.out, a.tag))
     os.makedirs(outdir, exist_ok=True)
+    sqlite_module, sqlite_version = swap_sqlite()          # before anything imports chromadb
     guard = offline_env()
 
     import llm_backend as L
@@ -218,6 +239,7 @@ def main():
     prov = dict(tag=a.tag, mode=a.mode, model_key=a.model, model_id=model_name, model_revision=getattr(backend, "revision", None),
                 encoder=enc.name, package="agentic-memory (agiresearch/A-mem)", package_commit_installed=commit,
                 package_commit_pinned=AMEM_COMMIT, chromadb_version=md.version("chromadb"),
+                sqlite_module=sqlite_module, sqlite_version=sqlite_version,
                 endpoint="in-process 127.0.0.1 via OPENAI_BASE_URL", seeds=seeds, per_class=a.per_class, cases_selected=a.cases,
                 shard=a.shard, case_keys=[[s, c["id"]] for s, c in cases], max_messages=a.max_messages,
                 planted=dict(drop_links_every=a.drop_links_every, rewrite_every=a.rewrite_every),

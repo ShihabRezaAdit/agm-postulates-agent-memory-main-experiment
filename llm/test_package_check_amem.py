@@ -45,12 +45,30 @@ def main():
         r = run(["--model", "mock", "--mode", "debug", "--seed-start", "1000", "--tag", "x", "--out", tmp] + unpinned)
         check(r.returncode != 0 and "refused" in r.stderr + r.stdout, "debug mode refuses test seed 1000")
         if not unpinned:
+            got = A.installed_commit()           # the commit as pip's direct_url.json records it (vcs_info.commit_id)
+            check(got == A.AMEM_COMMIT, f"the installed package is the pinned commit (direct_url.json: {got})")
             r = run(["--model", "mock", "--mode", "debug", "--seed-start", "2003", "--cases", "1", "--max-messages", "5", "--tag", "pin", "--out", tmp])
-            check(r.returncode == 0, "the installed package is the pinned commit (run without --allow-unpinned)")
+            check(r.returncode == 0, "a run without --allow-unpinned starts and completes" + ("" if r.returncode == 0 else ": " + r.stderr[-400:]))
+        chk = subprocess.run([sys.executable, "-c",
+                              "import sys; sys.path.insert(0, sys.argv[1]); import package_check_amem as A; m, v = A.swap_sqlite(); "
+                              "import sqlite3, chromadb; print(m, v, sqlite3.sqlite_version, sqlite3.__name__)", HERE],
+                             capture_output=True, text=True)
+        parts = chk.stdout.split()
+        try:
+            import pysqlite3  # noqa: F401
+            want_mod = "pysqlite3"
+        except ImportError:
+            want_mod = "sqlite3"
+        check(chk.returncode == 0 and len(parts) == 4 and parts[0] == want_mod and parts[1] == parts[2]
+              and tuple(int(x) for x in parts[1].split(".")[:2]) >= (3, 35),
+              f"SQLite for chromadb: {chk.stdout.strip() or chk.stderr.strip()[-300:]} (module expected: {want_mod})")
         base = ["--model", "mock", "--mode", "debug", "--seed-start", "2003", "--cases", "2", "--max-messages", "30", "--out", tmp] + unpinned
         r = run(base + ["--tag", "plain"])
         check(r.returncode == 0, "mock run of 2 cases completes" + ("" if r.returncode == 0 else ": " + r.stderr[-300:]))
         msgs, cases = records(os.path.join(tmp, "plain"))
+        prov = [json.load(open(p)) for p in glob.glob(os.path.join(tmp, "*", "provenance_*.json"))]
+        check(bool(prov) and all(p.get("sqlite_module") == want_mod and p.get("sqlite_version") for p in prov),
+              "provenance records the SQLite module and version")
         check(len(cases) == 2 and len(msgs) == 60 and all(m["agree_content"] for m in msgs), "content events agree on all 60 messages")
         s = subprocess.run([sys.executable, os.path.join(HERE, "package_check_amem_summary.py"), "--tag", "plain", "--out", tmp,
                             "--expected-cases", "2"], capture_output=True, text=True, cwd=ROOT)

@@ -17,3 +17,6 @@ nltk>=3.8.1
 litellm>=1.16.11
 scikit-learn>=1.3.2
 openai>=1.3.7
+# Chroma needs SQLite >= 3.35.0; ARCC2's python/3.11.11 has an older one. pysqlite3-binary ships its own SQLite and is
+# swapped in for sqlite3 before chromadb is imported, in the A-Mem check only (llm/package_check_amem.py swap_sqlite).
+pysqlite3-binary==0.5.4.post2

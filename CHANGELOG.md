@@ -147,6 +147,20 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (A-Mem check: SQLite for Chroma on ARCC2; pinned-commit test)
+
+- On ARCC2, venv169amem passed pip check and recorded the pinned commit, but the A-Mem tests failed: Chroma refuses
+  python/3.11.11's SQLite (older than 3.35.0), and the pinned-commit test, which ran a whole mock check, failed with it.
+- `requirements-amem.txt`: pysqlite3-binary 0.5.4.post2 (ships its own SQLite; installed with the main lock file as
+  constraint, which does not pin it).
+- `llm/package_check_amem.py`: `swap_sqlite()` replaces the sqlite3 module by pysqlite3 before chromadb is imported
+  (only in this script; stops with a message if pysqlite3 is missing and the standard SQLite is too old); the SQLite
+  module and version are recorded in the provenance. venv169 and every other code path are unchanged.
+- `llm/test_package_check_amem.py`: the pinned-commit check reads the commit from direct_url.json itself (the same
+  function the check uses), separately from the mock run without --allow-unpinned; new checks: chromadb imports with
+  an SQLite of at least 3.35 after the swap, provenance records the SQLite module. ALL PASS (mock, package at the
+  pinned commit, pysqlite3 installed); the stop path checked by hand with pysqlite3 hidden and SQLite set to 3.26.0.
+
 ## 23 December 2026 (frozen MEME question set built)
 
 - `meme_frozen/meme_questions_v1.json` (SHA-256 d59b5c7efcdd512bafdf341b6a335d31266a07e0ec82eebeb198ce2a8301a695) and its
