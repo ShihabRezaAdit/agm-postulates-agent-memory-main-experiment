@@ -57,6 +57,7 @@ def offline_env():
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["OPENAI_API_KEY"] = "local-no-key"
     import net_guard
+    net_guard.block_dotenv()            # before any package is imported: no .env file is ever read
     net_guard.install()
     return net_guard
 
@@ -335,7 +336,8 @@ def main():
         print(f"case seed {seed} id {case['id']} ({case['cls']}): {len(msgs)} messages; running agreement content {n_c}/{n}, links {n_l}/{n}")
     fh.close()
     prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), messages=n, agree_content=n_c, agree_links=n_l,
-                network_attempts_blocked=len(guard.BLOCKED), blocked_hosts=sorted({h for h, _ in guard.BLOCKED}))
+                network_attempts_blocked=len(guard.BLOCKED), blocked_hosts=sorted({h for h, _ in guard.BLOCKED}),
+                dotenv_calls_blocked=len(guard.DOTENV_CALLS), dotenv_opens_refused=list(guard.DOTENV_OPENS))
     json.dump(prov, open(prov_path, "w"), indent=1)
     print(f"messages {n}, content agreement {n_c}, link agreement {n_l}; outside connections blocked: {len(guard.BLOCKED)}")
 

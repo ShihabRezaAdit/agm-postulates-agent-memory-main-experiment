@@ -82,6 +82,8 @@ print(t.MEM0_TELEMETRY, t.client_telemetry.posthog.disabled, ','.join(blocked), 
     check(summ["events_reimplementation"].get("DELETE", 0) > 0 and summ["events_package"].get("DELETE", 0) > 0,
           f"both sides delete as well as add: re-implementation {summ['events_reimplementation']}, package {summ['events_package']}")
     check(prov["network_attempts_blocked"] == 0 and prov["mem0ai_version"] == "1.0.0", "mem0ai 1.0.0; no outside connection attempted")
+    check(prov.get("dotenv_opens_refused") == [] and "dotenv_calls_blocked" in prov,
+          f"no .env file opened; python-dotenv calls turned into no-ops: {prov.get('dotenv_calls_blocked')}")
     print(f"    mock agreement: {summ['agreeing']}/{summ['messages']} = {100 * summ['agreement']:.1f}%; types: {summ['disagreement_types']}")
     check(summ["name_in_paper"] == ("Mem0" if summ["agreement"] >= 0.9 else "Mem0-style"), "naming rule applied")
     check(summ["facts_match_messages"] == summ["messages"] and summ["agreement_when_facts_match"] == summ["agreement"]

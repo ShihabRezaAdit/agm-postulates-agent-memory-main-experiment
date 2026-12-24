@@ -35,6 +35,53 @@ def records(folder):
     return [r for r in out if not r.get("case_complete")], [r for r in out if r.get("case_complete")]
 
 
+
+PROBE = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1])
+seen = []
+sys.addaudithook(lambda e, a: seen.append(str(a[0])) if e == "open" and a and isinstance(a[0], (str, bytes)) and os.path.basename(os.fsdecode(a[0])) == ".env" else None)
+blocked = sys.argv[2] == "1"
+if blocked:
+    import net_guard
+    net_guard.block_dotenv()
+import dotenv
+dotenv.load_dotenv()                       # searched from this file's folder upwards: finds the parent's .env
+try:
+    import litellm                         # calls load_dotenv on import (A-Mem's dependency)
+    lit = "litellm"
+except Exception as ex:
+    lit = "no litellm: " + type(ex).__name__
+direct = "opened"
+try:
+    open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")).read()
+except PermissionError:
+    direct = "refused"
+calls = len(net_guard.DOTENV_CALLS) if blocked else -1
+print(len(seen), os.environ.get("AGM_DOTENV_SENTINEL", "unset"), direct, calls, lit)
+"""
+
+
+def dotenv_probe(tmp, blocked):
+    """A .env file in a parent folder and a probe script in a child folder; returns (expected outcome, details)."""
+    root = os.path.join(tmp, "dotenv_probe")
+    child = os.path.join(root, "child")
+    os.makedirs(child, exist_ok=True)
+    open(os.path.join(root, ".env"), "w").write("AGM_DOTENV_SENTINEL=leaked\n")
+    open(os.path.join(child, "probe.py"), "w").write(PROBE)
+    r = subprocess.run([sys.executable, os.path.join(child, "probe.py"), HERE, "1" if blocked else "0"],
+                       capture_output=True, text=True, cwd=child)
+    parts = r.stdout.split(None, 4)
+    if r.returncode != 0 or len(parts) < 5:
+        return False, r.stderr[-300:]
+    n_seen, sentinel, direct, calls = int(parts[0]), parts[1], parts[2], int(parts[3])
+    if blocked:
+        ok = sentinel == "unset" and direct == "refused" and calls >= 2 and n_seen == 1
+    else:
+        ok = sentinel == "leaked" and direct == "opened" and n_seen >= 2
+    return ok, f"(.env open attempts {n_seen}, variable {sentinel}, direct open {direct}, blocked dotenv calls {calls}, {parts[4].strip()})"
+
+
 def main():
     unpinned = ["--allow-unpinned"] if "--allow-unpinned" in sys.argv else []
     import package_check_amem as A
@@ -49,6 +96,10 @@ def main():
             check(got == A.AMEM_COMMIT, f"the installed package is the pinned commit (direct_url.json: {got})")
             r = run(["--model", "mock", "--mode", "debug", "--seed-start", "2003", "--cases", "1", "--max-messages", "5", "--tag", "pin", "--out", tmp])
             check(r.returncode == 0, "a run without --allow-unpinned starts and completes" + ("" if r.returncode == 0 else ": " + r.stderr[-400:]))
+        for blocked in (False, True):
+            ok, info = dotenv_probe(tmp, blocked)
+            check(ok, ("with the guard: no .env read, dotenv calls blocked, direct open refused " if blocked else
+                       "planted (no guard): the probe does read the parent folder's .env ") + info)
         chk = subprocess.run([sys.executable, "-c",
                               "import sys; sys.path.insert(0, sys.argv[1]); import package_check_amem as A; m, v = A.swap_sqlite(); "
                               "import sqlite3, chromadb; print(m, v, sqlite3.sqlite_version, sqlite3.__name__)", HERE],
@@ -69,6 +120,8 @@ def main():
         prov = [json.load(open(p)) for p in glob.glob(os.path.join(tmp, "*", "provenance_*.json"))]
         check(bool(prov) and all(p.get("sqlite_module") == want_mod and p.get("sqlite_version") for p in prov),
               "provenance records the SQLite module and version")
+        check(bool(prov) and all(p.get("dotenv_opens_refused") == [] and p.get("dotenv_calls_blocked", 0) >= 1 for p in prov),
+              f"mock run: no .env opened, python-dotenv calls turned into no-ops ({[p.get('dotenv_calls_blocked') for p in prov]})")
         check(len(cases) == 2 and len(msgs) == 60 and all(m["agree_content"] for m in msgs), "content events agree on all 60 messages")
         s = subprocess.run([sys.executable, os.path.join(HERE, "package_check_amem_summary.py"), "--tag", "plain", "--out", tmp,
                             "--expected-cases", "2"], capture_output=True, text=True, cwd=ROOT)

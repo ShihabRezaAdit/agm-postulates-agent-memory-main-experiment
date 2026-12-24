@@ -147,6 +147,22 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (package checks never read a .env file)
+
+- A-Mem tests on ARCC2 (commit 35e9273; SQLite and pinned commit now pass) failed in the two mock runs: litellm, imported
+  by the A-Mem package, calls python-dotenv's load_dotenv() on import, which searches the parent folders of the
+  installed package and tried to open a shared project folder's .env (another user's file; PermissionError).
+- `llm/net_guard.py`: `block_dotenv()`, called first in the offline setup of both package checks, before any package is
+  imported: python-dotenv's load_dotenv, dotenv_values and find_dotenv become no-ops (counted), and an audit hook
+  refuses any open of a file named .env or .env.* by the process (recorded). Provenance of both checks records the
+  number of blocked dotenv calls and any refused opens. Only the two package checks use net_guard; venv169's runs
+  and the other code paths are unchanged. mem0ai 1.0.0 and its dependencies make no dotenv call in the mock (0 recorded);
+  the guard is installed there too.
+- Tests: `llm/test_package_check_amem.py` runs a probe with a .env file in a parent folder: without the guard it reads
+  the file (variable set), with the guard nothing is read, litellm's load_dotenv call is blocked, and a direct open is
+  refused; the mock runs record no refused open and at least one blocked dotenv call. `llm/test_package_check.py`
+  checks the same provenance fields for the mem0ai check. Both ALL PASS on the mock.
+
 ## 23 December 2026 (mem0ai package check: host memory)
 
 - Debugging job 4332868 (gpu-h200, --mem=48G, commit 989fb4f) was killed for host memory (oom_kill) after 41 min, after

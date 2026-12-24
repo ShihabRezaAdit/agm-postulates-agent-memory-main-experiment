@@ -55,6 +55,7 @@ def offline_env(outdir):
     os.environ.pop("OPENAI_API_KEY", None)
     os.makedirs(os.environ["MEM0_DIR"], exist_ok=True)
     import net_guard
+    net_guard.block_dotenv()            # before any package is imported: no .env file is ever read
     net_guard.install()
     return net_guard
 
@@ -458,7 +459,8 @@ def main():
     fh.close()
     prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), messages=n_msgs, agreeing=n_agree,
                 host_memory_at_end=memory_line(),
-                network_attempts_blocked=len(guard.BLOCKED), blocked_hosts=sorted({h for h, _ in guard.BLOCKED}))
+                network_attempts_blocked=len(guard.BLOCKED), blocked_hosts=sorted({h for h, _ in guard.BLOCKED}),
+                dotenv_calls_blocked=len(guard.DOTENV_CALLS), dotenv_opens_refused=list(guard.DOTENV_OPENS))
     json.dump(prov, open(prov_path, "w"), indent=1)
     print(f"messages {n_msgs}, agreeing {n_agree}; outside connections blocked: {len(guard.BLOCKED)} {sorted({h for h, _ in guard.BLOCKED})}")
 
