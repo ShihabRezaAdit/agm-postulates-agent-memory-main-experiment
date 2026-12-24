@@ -191,6 +191,20 @@ def cmd_rows(a):
     if v not in L.REREAD_VARIANTS:
         sys.exit(f"unknown variant {v!r}")
     cases, reads, variants = load_reread(expand(a.reread, "reread_*.jsonl"))
+    if a.model:
+        cases = {k: c for k, c in cases.items() if k[0] == a.model}
+        reads = {k: reads[k] for k in cases}
+        if not cases:
+            sys.exit(f"no reread cases of model {a.model}")
+    per_sys = {}
+    for k in cases:
+        per_sys[(k[0], k[2])] = per_sys.get((k[0], k[2]), 0) + 1
+    for (m, sysname), n in sorted(per_sys.items()):
+        print(f"reread cases: {m} / {sysname}: {n}")
+    if a.expect_cases:
+        short = {k: n for k, n in per_sys.items() if n != a.expect_cases}
+        if short or len({k[1] for k in per_sys}) != len(L.SYSTEMS):
+            sys.exit(f"stopped: expected {a.expect_cases} cases for each of the {len(L.SYSTEMS)} systems; got {per_sys}")
     if v not in variants:
         sys.exit(f"variant {v} was not read in these files (read: {sorted(variants)})")
     reading = L.REREAD_VARIANTS[v][3]
@@ -264,6 +278,9 @@ def main():
     w.add_argument("--reread", nargs="+", required=True)
     w.add_argument("--variant", required=True)
     w.add_argument("--out", required=True)
+    w.add_argument("--model", default=None, help="only this model's cases (reread folders can hold several models)")
+    w.add_argument("--expect-cases", type=int, default=0,
+                   help="stop unless every system has exactly this many (seed, case) rows (Qwen3-8B, Llama: 210)")
     w.add_argument("--inline-rows", nargs="+", default=None,
                    help="run folders with merged inline rows; for the same row a later folder wins (KernelWrite v2: "
                         "results_llm/main then results_llm/main_kwv2)")

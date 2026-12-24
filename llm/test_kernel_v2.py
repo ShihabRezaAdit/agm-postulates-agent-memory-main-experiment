@@ -163,7 +163,10 @@ def main():
                              "--systems", others, "--label", "main", "--out", os.path.join(tmp, "rr")], capture_output=True, text=True)
         rb = subprocess.run([sys.executable, rr, "read", "--contexts", os.path.join(tmp, "kwv2"), "--model", "mock", "--variants", "a",
                              "--systems", KW, "--label", "kwv2", "--out", os.path.join(tmp, "rr")], capture_output=True, text=True)
-        rc = subprocess.run([sys.executable, rr, "rows", "--reread", os.path.join(tmp, "rr"), "--variant", "a", "--out",
+        rbad = subprocess.run([sys.executable, rr, "rows", "--reread", os.path.join(tmp, "rr"), "--variant", "a", "--model", "mock",
+                               "--expect-cases", "3", "--out", os.path.join(tmp, "final_bad")], capture_output=True, text=True)
+        check(rbad.returncode != 0 and "expected 3 cases" in rbad.stdout + rbad.stderr, "rows --expect-cases stops on a wrong count")
+        rc = subprocess.run([sys.executable, rr, "rows", "--model", "mock", "--expect-cases", "2", "--reread", os.path.join(tmp, "rr"), "--variant", "a", "--out",
                              os.path.join(tmp, "final"), "--inline-rows", os.path.join(tmp, "main"), os.path.join(tmp, "kwv2")],
                             capture_output=True, text=True)
         ok = all(x.returncode == 0 for x in (r, r2, ra, rb, rc))

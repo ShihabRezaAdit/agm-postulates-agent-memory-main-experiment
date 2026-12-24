@@ -147,6 +147,18 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 24 December 2026 (rereads and reruns after the v2 gates)
+
+- KernelWrite v2 gates on ARCC2 (debugging seed 2002): Qwen3-8B 0/381, Llama-3.1-8B 9/381 (2.4%), Phi-4-mini 0/381,
+  Mistral-7B 1/381 (0.3%): all within 5%.
+- `llm/reread.py rows`: --model (one model's cases from reread folders that hold several) and --expect-cases N (stops
+  unless each of the five systems has exactly N cases); prints the number of cases per model and system.
+- `slurm/reread_main.slurm`: PART=without_kernelwrite or PART=kernelwrite_only (sbatch --export cannot carry the comma
+  list of SYSTEMS).
+- `slurm/meme_kwv2_rerun.slurm` (new): KernelWrite (model decides the writes) only, v2, for the MEME shards that ran v1
+  (array task id = shard), tag meme_<model>_kwv2.
+- `llm/test_kernel_v2.py`: --model and --expect-cases checks; ALL PASS. `llm/test_reread.py` ALL PASS.
+
 ## 24 December 2026 (KernelWrite v2)
 
 - PM decision (from the malformed counts of the debugging-seed diagnoses only, before any KernelWrite test result was

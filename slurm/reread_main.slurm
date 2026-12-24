@@ -15,11 +15,11 @@
 # KernelWrite v2 (24 December 2026): the KernelWrite (model decides the writes) rows of the main run are superseded
 # by the rerun under TAG main_kwv2. Reread the main contexts without that system, and the rerun's contexts with it
 # only (SYSTEMS at submission), then build the rows from both (llm/reread.py rows refuses a system read from both):
-#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,SYSTEMS="FullContext,AppendRAG,Mem0-style,KernelWrite with exact writes (upper bound)",GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
-#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,TAG=main_kwv2,SYSTEMS="KernelWrite (model decides the writes)",GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
-#   python llm/reread.py rows --reread results_llm/main/reread_<v> results_llm/main_kwv2/reread_<v> --variant <v> \
-#       --out results_llm/final_<v> --inline-rows results_llm/main results_llm/main_kwv2
-#   python llm/table6.py --tag final_<v>
+#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,PART=without_kernelwrite,GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
+#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,TAG=main_kwv2,PART=kernelwrite_only,GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
+#   python llm/reread.py rows --model <m> --expect-cases 210 --reread results_llm/main/reread_<v> results_llm/main_kwv2/reread_<v> \
+#       --variant <v> --out results_llm/final_<v>_<m> --inline-rows results_llm/main results_llm/main_kwv2
+#   python llm/table6.py --tag final_<v>_<m>
 #SBATCH --job-name=agm-reread-main
 #SBATCH --account=proj-606
 #SBATCH --partition=gpu-h200
@@ -44,7 +44,17 @@ TAG="${TAG:-main}"
 SEED=$((1000 + ${SLURM_ARRAY_TASK_ID:-0}))
 echo "model ${MODEL}, frozen reader ${VARIANT}, seed ${SEED}; commit ${GIT_COMMIT} (changed files at submission: ${GIT_DIRTY:-unknown})"
 nvidia-smi --query-gpu=name,memory.total --format=csv
+# PART (no commas, so it passes through sbatch --export): without_kernelwrite = the four systems other than
+# KernelWrite (model decides the writes); kernelwrite_only = that system alone. SYSTEMS (comma list) also works when
+# exported in the shell before sbatch.
+case "${PART:-}" in
+  without_kernelwrite) SYSTEMS="FullContext,AppendRAG,Mem0-style,KernelWrite with exact writes (upper bound)";;
+  kernelwrite_only) SYSTEMS="KernelWrite (model decides the writes)";;
+  "") ;;
+  *) echo "PART must be without_kernelwrite or kernelwrite_only" >&2; exit 2;;
+esac
 SYS=(); [ -n "${SYSTEMS:-}" ] && SYS=(--systems "${SYSTEMS}")
+echo "systems: ${SYSTEMS:-all}"
 python llm/reread.py read --contexts "results_llm/${TAG}/shards" --model "${MODEL}" --variants "${VARIANT}" --seeds "${SEED}" \
   --test-seeds-ok --label "seed${SEED}" --out "results_llm/${TAG}/reread_${VARIANT}" ${SYS[@]+"${SYS[@]}"}
 echo "end $(date -u +%FT%TZ)"
