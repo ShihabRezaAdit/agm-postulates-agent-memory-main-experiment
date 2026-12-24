@@ -80,6 +80,32 @@ For every new fact and every existing memory that changes, give one event: ADD (
 Rules: same as common knowledge: one value per attribute; city determines country; on-site office determines city; vegan or vegetarian excludes steak and sushi, pescatarian excludes steak; on-site office plus night shift means commute by night bus.
 Return JSON: {{"memory": [{{"id": "<existing id or new>", "text": "<text>", "event": "ADD|UPDATE|DELETE"}}]}}; return {{"memory": []}} if nothing changes."""
 
+# KernelWrite (model decides the writes), version 2 (PM decision, 24 December 2026, from malformed counts on debugging
+# seed 2002 only, before any KernelWrite test output was looked at: Llama-3.1-8B 381/381 replies began with Python
+# code, Phi-4-mini 283/381 returned a bare JSON array; Qwen3-8B 6/381, all truncated): the assistant reply is
+# pre-filled with the JSON opening below after the chat template, so the model continues the required structure; the
+# reply limit is 512 tokens; the parser is unchanged, with one fallback after it fails (bare_list_events). The prompt
+# is unchanged. Version 1 (no pre-fill, 256 tokens, no fallback) is superseded for every model.
+KERNEL_WRITE_VERSION = 2
+KERNEL_REPLY_PREFILL = '{"memory": ['
+
+
+def bare_list_events(text):
+    """KernelWrite v2 fallback, tried only after the parser fails: a reply that is, apart from code fences and white
+    space, exactly one JSON array whose items are all objects is read as the memory list ([] = nothing changes).
+    Code, prose or anything else around the array is not read. Returns the list, or None."""
+    t = text.strip()
+    t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+    t = re.sub(r"\s*```$", "", t).strip()
+    try:
+        obj = json.loads(t)
+    except ValueError:
+        return None
+    if isinstance(obj, list) and all(isinstance(x, dict) for x in obj):
+        return obj
+    return None
+
+
 # Robustness check only (reading by generation): appended to READ_PROMPT; the reply must be an allowed option.
 GEN_SUFFIX = "\nAnswer with the option only, with no other words."
 GEN_MAX_NEW_TOKENS = 64
@@ -266,14 +292,15 @@ class CallLog:
         self.calls += 1
         self.records.append(dict(self.context, kind=kind, seconds=round(seconds, 6), prompt_tokens=n_in, new_tokens=n_out))
 
-    def stash_raw(self, prompt, kind, raw, text, n_new, max_new):
+    def stash_raw(self, prompt, kind, raw, text, n_new, max_new, prefill=None):
         if self.raw_fh is None:
             return
         self.flush_raw()
         import hashlib
         self._pending = dict(self.context, call=self.calls, kind=kind, prompt_id=hashlib.sha256(prompt.encode()).hexdigest()[:16],
                              prompt=prompt, raw=raw, text=text, new_tokens=n_new, max_new_tokens=max_new,
-                             hit_token_limit=(max_new is not None and n_new >= max_new), parsed=None, parse_error=None)
+                             hit_token_limit=(max_new is not None and n_new >= max_new), parsed=None, parse_error=None,
+                             prefill=prefill)
 
     def parsed(self, value=None, error=None):
         """Called by the parsers with what they made of the last output (recording only)."""
@@ -474,10 +501,14 @@ class HFModel(CallLog):
         self.log(kind, dt, len(pre), 1)
         return self._letter_result(prompt, kind, options, lps, sum(math.exp(x) for x in lps))
 
-    def __call__(self, prompt, max_new_tokens=256, kind="decision"):
+    def __call__(self, prompt, max_new_tokens=256, kind="decision", prefill=None):
+        """Greedy generation. prefill (KernelWrite v2): appended to the rendered prompt as the start of the reply;
+        the returned text (and the raw record) is prefill + the generated continuation."""
         import torch
         text = self.tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
                                             add_generation_prompt=True, **self.template_kw)
+        if prefill:
+            text = text + prefill
         enc = self.tok(text, return_tensors="pt", add_special_tokens=False).to(self.model.device)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -493,8 +524,11 @@ class HFModel(CallLog):
         gen = out[0, n_in:]
         self.log(kind, dt, int(n_in), int(gen.shape[0]))
         text = _THINK.sub("", self.tok.decode(gen, skip_special_tokens=True)).strip()
+        if prefill:
+            text = prefill + text
         if self.raw_fh is not None:
-            self.stash_raw(prompt, kind, self.tok.decode(gen, skip_special_tokens=False), text, int(gen.shape[0]), max_new_tokens)
+            self.stash_raw(prompt, kind, (prefill or "") + self.tok.decode(gen, skip_special_tokens=False), text,
+                           int(gen.shape[0]), max_new_tokens, prefill)
         return text
 
 
@@ -502,11 +536,15 @@ class MockModel(CallLog):
     """Answers through the exact reasoner; used only to test rendering and parsing."""
     key, name, revision, tier = "mock", "mock", "none", "test"
 
-    def __call__(self, prompt, max_new_tokens=256, kind="decision"):
+    def __call__(self, prompt, max_new_tokens=256, kind="decision", prefill=None):
+        """prefill: the mock's reply must begin with it (it is the start of the reply; the mock writes the whole
+        reply), else the call stops; the returned text is the whole reply, as from HFModel."""
         t0 = time.perf_counter()
         out = self._answer(prompt)
+        if prefill and not out.startswith(prefill):
+            raise ValueError(f"mock reply does not begin with the pre-fill {prefill!r}: {out[:60]!r}")
         self.log(kind, time.perf_counter() - t0, len(prompt.split()), len(out.split()))
-        self.stash_raw(prompt, kind, out, out, len(out.split()), max_new_tokens)
+        self.stash_raw(prompt, kind, out, out, len(out.split()), max_new_tokens, prefill)
         return out
 
     def choose(self, prompt, options, kind="question", prefix=None):
@@ -740,15 +778,21 @@ class LLMMem0(LLMReaderMixin, Mem0AUD):
         self.shown += len(w)
         old = "\n".join(f"{i}: {n.text}" for i, n in enumerate(w)) or "(none)"
         self.decisions += 1
+        kw = {"prefill": self.prefill} if getattr(self, "prefill", None) else {}
         out = self.llm(self.update_prompt.format(old=old, new="\n".join("- " + t for t in texts)),
-                       max_new_tokens=self.decision_tokens, kind="decision")
+                       max_new_tokens=self.decision_tokens, kind="decision", **kw)
         err = None
         try:
             ev = json.loads(re.search(r"\{.*\}", out, re.S).group(0))["memory"]
         except Exception as ex:
-            self.bad_json += 1
-            err = f"{type(ex).__name__}: {str(ex)[:200]}"
-            ev = [{"id": "new", "text": t, "event": "ADD"} for t in texts]
+            fb = bare_list_events(out) if getattr(self, "fallback_bare_list", False) else None
+            if fb is not None:
+                ev = fb
+                self.fallback_used = getattr(self, "fallback_used", 0) + 1
+            else:
+                self.bad_json += 1
+                err = f"{type(ex).__name__}: {str(ex)[:200]}"
+                ev = [{"id": "new", "text": t, "event": "ADD"} for t in texts]
         if err is None:
             self.llm.parsed(json.dumps([[str(r.get("id", "")), str(r.get("event", ""))] if isinstance(r, dict) else ["not an object", str(r)[:40]] for r in ev]))
         else:
@@ -772,10 +816,16 @@ class LLMKernelModel(LLMMem0):
     message (exact entity index, as KernelWrite), the decision is made by the model with the Mem0-style prompt
     and parser (as LLMMem0), and questions are answered from the same entity index. Its prompt asks only for the
     memories that change (KERNEL_UPDATE_PROMPT); reply limit 256 tokens; unchanged on 23 December 2026 (it keeps the
-    project's prompt format and parser, not the released mem0ai message)."""
+    project's prompt format and parser, not the released mem0ai message).
+    Version 2 (24 December 2026, KERNEL_WRITE_VERSION): the reply is pre-filled with KERNEL_REPLY_PREFILL, the reply
+    limit is 512 tokens, and bare_list_events is tried after the parser fails (counted in fallback_used, not as
+    malformed). The prompt is unchanged."""
     released_update = False
     update_prompt = KERNEL_UPDATE_PROMPT
-    decision_tokens = 256
+    decision_tokens = 512
+    prefill = KERNEL_REPLY_PREFILL
+    fallback_bare_list = True
+    version = KERNEL_WRITE_VERSION
 
     def window(self, texts):
         return list(self._w)
@@ -801,4 +851,5 @@ SYSTEMS = {
 def prompt_hash():
     import hashlib
     return hashlib.sha256("\n----\n".join([READ_PROMPT, UPDATE_PROMPT, KERNEL_UPDATE_PROMPT, GEN_SUFFIX,
-                                            R.DEFAULT_UPDATE_MEMORY_PROMPT]).encode()).hexdigest()
+                                            R.DEFAULT_UPDATE_MEMORY_PROMPT, KERNEL_REPLY_PREFILL,
+                                            f"kernel write version {KERNEL_WRITE_VERSION}"]).encode()).hexdigest()

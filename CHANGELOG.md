@@ -147,6 +147,31 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 24 December 2026 (KernelWrite v2)
+
+- PM decision (from the malformed counts of the debugging-seed diagnoses only, before any KernelWrite test result was
+  looked at): KernelWrite v2, uniform for every model. `llm/llm_backend.py`: KERNEL_WRITE_VERSION = 2; the assistant
+  reply is pre-filled with `{"memory": [` after the chat template (HFModel.__call__ prefill; the returned text and the
+  raw record are pre-fill + continuation, the record names the pre-fill); reply limit 512 tokens; the parser is
+  unchanged, and `bare_list_events` (a reply that is, apart from code fences, exactly one JSON array of objects) is
+  tried only after it fails (counted in fallback_used, not malformed). The prompt and every other system are
+  unchanged; prompt_hash includes the pre-fill and the version. MockModel accepts the pre-fill (its reply must begin
+  with it). The MEME transfer's KernelWrite (subclass) uses v2 too.
+- `llm/run_llm.py`: provenance records kernel_write (version, pre-fill, reply limit, fallback) and, at the end, the
+  fallback count per system; the context file's case line records kernel_fallback.
+- `llm/analyze_kernel_raw.py`: v2 records (pre-fill) count a reply read by the fallback as not malformed; --gate P
+  exits 1 above P percent malformed per model.
+- `llm/reread.py rows`: --inline-rows takes several run folders (a later folder wins for the same row; replaced rows
+  are counted by system); a (system, seed, case) found in two reread files stops the tool.
+- `slurm/diag_kernel_raw.slurm`: v2 validation (tag diag_kernelv2_<model>_seed2002, gate 5%, runs the v2 tests, 2 h).
+  `slurm/array_kwv2_rerun.slurm` (new): KernelWrite (model decides the writes) only, test seeds, same shards as the
+  main arrays, contexts saved, tag main_kwv2, MODEL at submission. `slurm/reread_main.slurm`: SYSTEMS at submission and
+  the v2 combination in its header. `slurm/array_phi4mini_minilm.slurm`: resubmission note.
+- The KernelWrite v1 rows of the main runs (tag main) are kept and superseded; Table 6 and the rereads use the v2 rows.
+- Tests: `llm/test_kernel_v2.py` (new; class settings, a tiny transformers model with the pre-fill, planted replies,
+  mock run, rows identical to v1 on the mock, combination of the two runs for rereading) and `llm/test_reading.py`
+  (limit 512 and pre-fill) ALL PASS; the other suites unchanged and passing.
+
 ## 24 December 2026 (KernelWrite raw diagnoses read; A-Mem check summarised)
 
 - KernelWrite (model decides the writes), debugging seed 2002, 2 cases, 381 decisions each, current prompt and parser

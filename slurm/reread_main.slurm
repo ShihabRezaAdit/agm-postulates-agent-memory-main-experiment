@@ -12,6 +12,14 @@
 #   python llm/reread.py rows --reread results_llm/main/reread_<VARIANT> --variant <VARIANT> \
 #       --out results_llm/main/rows_reread_<VARIANT> --inline-rows results_llm/main
 #   python llm/table6.py --tag main/rows_reread_<VARIANT>
+# KernelWrite v2 (24 December 2026): the KernelWrite (model decides the writes) rows of the main run are superseded
+# by the rerun under TAG main_kwv2. Reread the main contexts without that system, and the rerun's contexts with it
+# only (SYSTEMS at submission), then build the rows from both (llm/reread.py rows refuses a system read from both):
+#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,SYSTEMS="FullContext,AppendRAG,Mem0-style,KernelWrite with exact writes (upper bound)",GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
+#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,TAG=main_kwv2,SYSTEMS="KernelWrite (model decides the writes)",GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
+#   python llm/reread.py rows --reread results_llm/main/reread_<v> results_llm/main_kwv2/reread_<v> --variant <v> \
+#       --out results_llm/final_<v> --inline-rows results_llm/main results_llm/main_kwv2
+#   python llm/table6.py --tag final_<v>
 #SBATCH --job-name=agm-reread-main
 #SBATCH --account=proj-606
 #SBATCH --partition=gpu-h200
@@ -36,6 +44,7 @@ TAG="${TAG:-main}"
 SEED=$((1000 + ${SLURM_ARRAY_TASK_ID:-0}))
 echo "model ${MODEL}, frozen reader ${VARIANT}, seed ${SEED}; commit ${GIT_COMMIT} (changed files at submission: ${GIT_DIRTY:-unknown})"
 nvidia-smi --query-gpu=name,memory.total --format=csv
+SYS=(); [ -n "${SYSTEMS:-}" ] && SYS=(--systems "${SYSTEMS}")
 python llm/reread.py read --contexts "results_llm/${TAG}/shards" --model "${MODEL}" --variants "${VARIANT}" --seeds "${SEED}" \
-  --test-seeds-ok --label "seed${SEED}" --out "results_llm/${TAG}/reread_${VARIANT}"
+  --test-seeds-ok --label "seed${SEED}" --out "results_llm/${TAG}/reread_${VARIANT}" ${SYS[@]+"${SYS[@]}"}
 echo "end $(date -u +%FT%TZ)"

@@ -12,6 +12,9 @@
 #   --time = wall x 1.5 + 0.5 h, whole hours up. A100 timings are an upper bound for the H200.
 # Read contexts are saved (SAVE_CONTEXTS=1): the rows are rebuilt with the frozen reader afterwards (llm/reread.py).
 # Run first: slurm/smoke_should_models.slurm (task 1) and python llm/check_model_reader.py --model phi4-mini.
+# KernelWrite v2 (24 December 2026): the smoke job 4332872 failed the KernelWrite gate under v1 (75.9% malformed) and
+# array 4332873 was cancelled. Resubmit with KernelWrite v2 (in llm_backend.py), gated by the v2 validation job:
+#   sbatch --dependency=afterok:<phi4-mini v2 validation job> --nice=100 --export=ALL,GIT_COMMIT=...,GIT_DIRTY=... slurm/array_phi4mini_minilm.slurm
 # Submit from the repository on the login node, passing the commit (git is not available inside jobs):
 #   sbatch --export=ALL,GIT_COMMIT=$(git rev-parse HEAD),GIT_DIRTY=$(git status --porcelain | wc -l) slurm/array_phi4mini_minilm.slurm
 # Resume one task (same TASKS and P):

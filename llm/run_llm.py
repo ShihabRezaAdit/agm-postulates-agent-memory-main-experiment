@@ -210,6 +210,8 @@ def main():
                 cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
                 chat_template_check=getattr(llm, "template_check", None), raw_output_file=None,
                 read_mode=a.read_mode, decision_tokens={n: getattr(L.SYSTEMS[n][0], "decision_tokens", None) for n in names},
+                kernel_write=dict(version=L.KERNEL_WRITE_VERSION, prefill=L.KERNEL_REPLY_PREFILL, reply_limit=L.LLMKernelModel.decision_tokens,
+                                  fallback="bare_list_events after the parser fails"),
                 generation_max_new_tokens=L.GEN_MAX_NEW_TOKENS if a.read_mode == "generate" else None,
                 save_contexts=a.save_contexts)
     prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
@@ -223,6 +225,7 @@ def main():
     json.dump(prov, open(prov_path, "w"), indent=1)
 
     written = skipped = 0
+    fallback_tot = {}           # KernelWrite v2: decisions read by bare_list_events after the parser failed, per system
     position = -1                      # position of (seed, case index) in the ordered list of all cases of this run
     for seed in seeds:
         files, cfiles = {}, {}
@@ -296,7 +299,8 @@ def main():
                         cf = cfiles[enc]
                         cf.write(json.dumps(dict(kind="case", model=a.model, embedder=enc, system=name, seed=seed, case=case["id"],
                                                  cls=case["cls"], phi=[list(l) for l in case["phi"].lits], focal=ents[0],
-                                                 control=ents[1], reads=len(buf))) + "\n")
+                                                 control=ents[1], reads=len(buf),
+                                                 kernel_fallback=getattr(s, "fallback_used", 0))) + "\n")
                         for mid, mem in mems.items():
                             cf.write(json.dumps(dict(kind="memory", id=mid, text=mem), ensure_ascii=False) + "\n")
                         for rec in buf:
@@ -313,6 +317,8 @@ def main():
                                      answers_differ_norm=getattr(s, "answers_differ_norm", 0) if a.read_mode == "score" else ""))
                     rfh.flush(); cfh.flush()
                     written += 1
+                    if getattr(s, "fallback_used", 0):
+                        fallback_tot[name] = fallback_tot.get(name, 0) + s.fallback_used
         finally:
             for (_, _, (rfh, _), (cfh, _)) in files.values():
                 rfh.close(); cfh.close()
@@ -321,7 +327,8 @@ def main():
     if llm.raw_fh is not None:
         llm.flush_raw()
         llm.raw_fh.close()
-    prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), rows_written=written, rows_skipped_existing=skipped)
+    prov.update(end_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), rows_written=written, rows_skipped_existing=skipped,
+                kernel_fallback_used=fallback_tot)
     json.dump(prov, open(prov_path, "w"), indent=1)
     print(f"rows written {written}, skipped (already present) {skipped}; output {outdir}")
 

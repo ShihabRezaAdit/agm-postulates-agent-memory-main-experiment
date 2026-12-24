@@ -147,7 +147,10 @@ def cmd_read(a):
 
 
 def load_reread(paths):
-    cases, reads, variants = {}, {}, set()
+    """A (model, encoder, system, seed, case) found in two different reread files stops the tool: the files to
+    combine must not overlap (KernelWrite v2: read the main contexts without KernelWrite (model decides the writes)
+    and the v2 rerun's contexts with it only, by --systems)."""
+    cases, reads, variants, origin = {}, {}, set(), {}
     for path in paths:
         for line in open(path, encoding="utf-8"):
             r = json.loads(line)
@@ -155,6 +158,10 @@ def load_reread(paths):
                 variants |= set(r["variants"])
             elif r["kind"] == "case":
                 key = (r["model"], r["embedder"], r["system"], int(r["seed"]), int(r["case"]))
+                if key in origin and origin[key] != path:
+                    sys.exit(f"refused: {key} is in two reread files ({origin[key]} and {path}); read each system from "
+                             f"one run only (--systems)")
+                origin[key] = path
                 cases[key], reads[key] = r, []
             elif r["kind"] in ("question", "probe"):
                 reads[(r["model"], r["embedder"], r["system"], int(r["seed"]), int(r["case"]))].append(r)
@@ -188,10 +195,16 @@ def cmd_rows(a):
         sys.exit(f"variant {v} was not read in these files (read: {sorted(variants)})")
     reading = L.REREAD_VARIANTS[v][3]
     inline = {}
-    if a.inline_rows:                # the merged rows of the run folder itself (not its subfolders or shards)
-        for p in sorted(glob.glob(os.path.join(a.inline_rows, "rows_*.csv"))):
+    overridden = {}
+    for folder in (a.inline_rows or []):   # merged rows of each run folder (not subfolders or shards); later folders win
+        for p in sorted(glob.glob(os.path.join(folder, "rows_*.csv"))):
             for r in csv.DictReader(open(p)):
-                inline[(r["model"], r["embedder"], r["system"], int(r["seed"]), int(r["case"]))] = r
+                key = (r["model"], r["embedder"], r["system"], int(r["seed"]), int(r["case"]))
+                if key in inline:
+                    overridden[r["system"]] = overridden.get(r["system"], 0) + 1
+                inline[key] = r
+    if overridden:
+        print(f"inline rows replaced by a later folder, by system: {overridden}")
     os.makedirs(a.out, exist_ok=True)
     groups = {}
     for key in sorted(cases):
@@ -251,7 +264,9 @@ def main():
     w.add_argument("--reread", nargs="+", required=True)
     w.add_argument("--variant", required=True)
     w.add_argument("--out", required=True)
-    w.add_argument("--inline-rows", default=None)
+    w.add_argument("--inline-rows", nargs="+", default=None,
+                   help="run folders with merged inline rows; for the same row a later folder wins (KernelWrite v2: "
+                        "results_llm/main then results_llm/main_kwv2)")
     a = ap.parse_args()
     cmd_read(a) if a.cmd == "read" else cmd_rows(a)
 

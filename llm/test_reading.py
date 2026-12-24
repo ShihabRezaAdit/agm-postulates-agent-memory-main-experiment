@@ -91,7 +91,8 @@ def main():
     m0 = [x for x in raw if x["kind"] == "decision" and x["system"] == "Mem0-style"]
     ev = lambda xs: [e for x in xs for _, e in json.loads(x["parsed"])]
     check(kw and "Do not list memories that stay unchanged" in kw[0]["prompt"] and "NONE" not in ev(kw)
-          and all(x["max_new_tokens"] == 256 for x in kw), f"KernelWrite: {len(kw)} decisions, only changed memories listed, limit 256")
+          and all(x["max_new_tokens"] == 512 and x.get("prefill") == '{"memory": [' for x in kw),
+          f"KernelWrite v2: {len(kw)} decisions, only changed memories listed, pre-fill, limit 512")
     check(m0 and m0[0]["prompt"].startswith(R.DEFAULT_UPDATE_MEMORY_PROMPT) and all(x["max_new_tokens"] == 2000 for x in m0)
           and "DELETE" in ev(m0) and "ADD" in ev(m0),
           f"Mem0-style: {len(m0)} decisions with the released update message, limit 2,000, events read in the released format")

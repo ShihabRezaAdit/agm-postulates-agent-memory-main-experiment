@@ -17,6 +17,10 @@ Each malformed reply gets one type, in this order:
   invalid JSON                   anything else that does not decode (with a hint: single quotes, trailing comma,
                                  comment, unescaped newline, other)
 Independent flags on every reply: code fences, prose before the first "{", prose after the last "}".
+KernelWrite v2 replies (records with a "prefill" field, 24 December 2026): the text is the pre-fill plus the
+continuation; a reply is malformed only when the parser fails AND the v2 fallback (llm_backend.bare_list_events, the
+same rule as fix B) does not read it; replies read by the fallback are counted separately. --gate P exits with status
+1 when the malformed share of any model is above P percent (the validation gate of v2).
 Candidate fix B (added 24 December 2026, also for the report only): where the current parser fails, a reply that
 is, apart from code fences and white space, exactly one JSON array of objects is read as the memory list.
 Candidate uniform fix A (not applied anywhere; for the report only): take the first JSON object, in reading order, that
@@ -100,6 +104,8 @@ def classify(r):
                  prose_after=last >= 0 and bool(re.sub(r"```|[\]\s]", "", text[last + 1:]).replace("<|end|>", "")))
     if err is None:                      # the backend counts a reply as malformed only when this raises
         return None, flags, cand, cur
+    if r.get("prefill") and bare_list_parse(text) is not None:
+        return "read by the v2 fallback", flags, cand, None
     if r.get("hit_token_limit"):
         t = "truncated at the reply limit"
     elif not text.strip():
@@ -140,6 +146,7 @@ def analyse(recs, examples=3, width=300):
                flags_malformed=collections.Counter(), recovered_by_candidate=0, changed_by_candidate=0,
                truncated_recoverable=0, recovered_by_bare_list=0, recovered_bare_list_empty=0, examples=collections.defaultdict(list), changed_examples=[],
                max_new_tokens=sorted({r.get("max_new_tokens") for r in recs}, key=str),
+               prefills=sorted({r.get("prefill") or "" for r in recs}), read_by_fallback=0,
                new_tokens_malformed=[], models=sorted({r.get("model") for r in recs}))
     cut = lambda s: (s or "").replace("\n", "\\n")[:width]
     for r in recs:
@@ -155,6 +162,9 @@ def analyse(recs, examples=3, width=300):
                 if len(rep["changed_examples"]) < examples:
                     rep["changed_examples"].append(dict(where=f"seed {r.get('seed')} case {r.get('case')} call {r.get('call')}",
                                                         raw=cut(r.get("text"))))
+            continue
+        if t == "read by the v2 fallback":
+            rep["read_by_fallback"] += 1
             continue
         rep["malformed"] += 1
         rep["types"][t] += 1
@@ -179,6 +189,9 @@ def print_report(rep, label):
           f"malformed {m} ({100 * m / n:.1f}%)" if n else f"== {label}: no KernelWrite decisions")
     if not n:
         return
+    if any(rep["prefills"]):
+        print(f"KernelWrite v2: pre-fill {rep['prefills']}; replies read by the fallback after the parser failed: "
+              f"{rep['read_by_fallback']} (not malformed)")
     print("malformed by type:")
     for t, c in rep["types"].most_common():
         print(f"  {t}: {c} ({100 * c / max(m, 1):.1f}% of malformed)")
@@ -206,6 +219,7 @@ def main(argv=None):
     ap.add_argument("--examples", type=int, default=3)
     ap.add_argument("--width", type=int, default=300)
     ap.add_argument("--json", default="")
+    ap.add_argument("--gate", type=float, default=None, help="exit 1 if malformed%% of any model is above this")
     a = ap.parse_args(argv)
     recs = load(a.raw, a.model)
     if not recs:
@@ -219,6 +233,17 @@ def main(argv=None):
                    examples=dict(rep["examples"]), sources=a.raw)
         json.dump(out, open(a.json, "w"), indent=1)
         print(f"wrote {a.json}")
+    if a.gate is not None:
+        bad = []
+        for m in sorted({r.get("model") for r in recs}):
+            sub = analyse([r for r in recs if r.get("model") == m], 0)
+            pct = 100 * sub["malformed"] / sub["replies"]
+            print(f"gate {m}: malformed {sub['malformed']}/{sub['replies']} = {pct:.1f}% (limit {a.gate:g}%): "
+                  + ("PASS" if pct <= a.gate else "FAIL"))
+            if pct > a.gate:
+                bad.append(m)
+        if bad:
+            sys.exit(f"gate failed for {bad}")
     return rep
 
 

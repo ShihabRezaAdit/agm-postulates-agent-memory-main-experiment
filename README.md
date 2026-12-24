@@ -121,6 +121,14 @@ Both sides send mem0ai's released update message (`llm/mem0_released.py`); the s
 messages where the package's extracted facts match the facts given to the re-implementation. Needs `pip install -r requirements-package-check.txt` (mem0ai 1.0.0). Runs offline (telemetry off, Hugging Face
 offline, network guard). Output folders need file deletion (SQLite journals of the package's stores).
 
+## KernelWrite v2 (24 December 2026)
+KernelWrite (model decides the writes) pre-fills the reply with `{"memory": [` after the chat template, allows 512
+tokens and, only after the parser fails, reads a reply that is exactly one fenced JSON array of objects
+(`llm_backend.bare_list_events`). Nothing else changed. Validation per model (debugging seed 2002, gate <= 5%
+malformed): `slurm/diag_kernel_raw.slurm`. Rerun of the main runs' KernelWrite rows (Qwen3-8B, Llama-3.1-8B):
+`slurm/array_kwv2_rerun.slurm` (tag `main_kwv2`); the v1 rows in `main` are superseded. Rereading and Table 6
+combine both runs (`slurm/reread_main.slurm`, header). Tests: `python llm/test_kernel_v2.py`.
+
 ## Check against the released A-Mem package
     python llm/test_package_check_amem.py                               # mock endpoint, installed package, offline
     sbatch slurm/pkgcheck_amem_debug_qwen3_8b.slurm                     # Qwen3-8B, debugging seed 2003, 2 cases
