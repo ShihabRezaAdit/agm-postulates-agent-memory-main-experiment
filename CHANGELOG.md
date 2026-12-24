@@ -147,6 +147,15 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 23 December 2026 (frozen MEME question set built)
+
+- `meme_frozen/meme_questions_v1.json` (SHA-256 d59b5c7efcdd512bafdf341b6a335d31266a07e0ec82eebeb198ce2a8301a695) and its
+  `.sha256`, built with `llm/meme_build_questions.py` from meme_nofiller.json at the pinned revision (SHA-256 checked;
+  every expected count held): 384 questions (100 root, 164 Cascade, 120 Absence; every Absence question has a pool
+  value). The flag rule flags 8 questions (7 with a MEME "none" value, 3 of them also not verbatim in the user turns;
+  1 with the same value before and after), 276 dependent questions in the headline rates. Recorded in the internal
+  plan's decisions log. A mock run on the real data (3 episodes, all systems) loads the frozen set and completes.
+
 ## 23 December 2026 (A-Mem package check and MEME benchmark transfer implemented; not submitted)
 
 - PM decisions on the specification: A-Mem check approved (commit ceffb860f0712bbae97b184d440df62bc910ca8d, MIT
