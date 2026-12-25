@@ -784,6 +784,10 @@ class LLMMem0(LLMReaderMixin, Mem0AUD):
         err = None
         try:
             ev = json.loads(re.search(r"\{.*\}", out, re.S).group(0))["memory"]
+            # an event that is not an object (Phi-4-mini, job 4333069: {"memory": [0, 1, ...]}) used to stop the run in
+            # the loop below; such a reply is malformed (a reply whose events would all have been read is unchanged)
+            if not isinstance(ev, (list, tuple, dict, str)) or any(not isinstance(r, dict) for r in ev):
+                raise ValueError(f"memory is not a list of objects: {str(ev)[:80]}")
         except Exception as ex:
             fb = bare_list_events(out) if getattr(self, "fallback_bare_list", False) else None
             if fb is not None:

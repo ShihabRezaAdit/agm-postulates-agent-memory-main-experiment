@@ -147,6 +147,31 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 25 December 2026 (encoder blocks in rereads; table6 postulates and H6 direction; Phi crash; Mem0 diagnosis)
+
+- Qwen3-8B rows stopped (AppendRAG 351, Mem0-style 344 cases): the reread of results_llm/main also took the bge-small
+  contexts written there by the bge-small runs (incomplete at the time). `llm/reread.py` read and rows: --embedder E
+  (cases of label E plus the encoder-free systems) and --no-shared (label E only); rows --expect-systems (the systems
+  --expect-cases requires; the bge-small block has AppendRAG and Mem0-style only). `slurm/reread_main.slurm`: EMBEDDER
+  (minilm, or bge-small with its own output folder). The minilm block is rebuilt from the existing reread files (CPU);
+  the bge-small block is reread separately after its run is complete.
+- `llm/table6.py`: table6_postulates.csv and a table6.md section with every answer-level postulate (success,
+  consistency, inclusion, vacuity, non-interference): violation % with 95% seed interval and, for the layers, the added
+  rate over FullContext paired per case with 95% seed and case intervals (own bootstrap seed, after H6: earlier numbers
+  unchanged, table6.csv byte-identical on the planted data). Store-level rates are not in the real-model rows (note in
+  table6.md). H6 label, reporting correction (the test is unchanged): a 90% interval entirely at or below -5 points is
+  now "lower than the reference beyond the margin (favourable)"; before, it was labelled "not removed" like an interval
+  entirely at or above +5. `llm/test_h6.py`: planted favourable model and boundary cases; ALL PASS.
+- Phi-4-mini array 4333069 stopped in every task after 16 rows ("'int' object has no attribute 'get'"):
+  `llm/llm_backend.py` KernelWrite parser: a reply whose "memory" holds anything but objects (for example
+  {"memory": [0, 1]}) is malformed (every new fact added) instead of stopping the run; replies that were read before
+  are read the same way (only replies that used to stop the run change). `llm/test_kernel_v2.py`: integers, a mix,
+  a number and a non-empty object; ALL PASS.
+- `llm/analyze_mem0_raw.py`, `llm/test_analyze_mem0_raw.py` (new) and `slurm/diag_mem0_raw.slurm` (new): Mem0-style
+  replies classified under the released parser (truncated, empty, code instead of JSON, JSON with text around it, no
+  JSON object, invalid JSON), debugging seed 2002, to explain Llama-3.1-8B's 54.3% malformed Mem0-style decisions; the
+  released prompt and parser are unchanged.
+
 ## 24 December 2026 (rereads and reruns after the v2 gates)
 
 - KernelWrite v2 gates on ARCC2 (debugging seed 2002): Qwen3-8B 0/381, Llama-3.1-8B 9/381 (2.4%), Phi-4-mini 0/381,

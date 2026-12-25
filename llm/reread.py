@@ -47,6 +47,13 @@ def expand(paths, pattern):
     return out
 
 
+def keep_embedder(key, embedder, shared=True):
+    """--embedder E keeps the cases written under encoder label E and, unless --no-shared, the encoder-free systems
+    (label "none"), so a run folder that also holds another encoder's runs (bge-small in results_llm/main) gives one
+    encoder block. --no-shared keeps label E only (the bge-small block, added next to the main block)."""
+    return embedder is None or key[1] == embedder or (shared and key[1] == "none")
+
+
 def load_contexts(paths, seeds=None, systems=None):
     """cases[key], reads[key] with key = (model, embedder, system, seed, case); every read has memory, question,
     options, exact, inline (the inline answer) and inline_norm."""
@@ -100,6 +107,9 @@ def cmd_read(a):
     if seeds and any(s < 2000 or 1000 <= s <= 1004 for s in seeds) and not a.test_seeds_ok:
         sys.exit("refused: rereading test seeds needs --test-seeds-ok (main runs, after the reader is frozen)")
     cases, reads = load_contexts(expand(a.contexts, "*.jsonl"), seeds, systems)
+    if a.embedder:
+        cases = {k: c for k, c in cases.items() if keep_embedder(k, a.embedder, not a.no_shared)}
+        reads = {k: reads[k] for k in cases}
     if a.max_cases:                  # smoke checks: only the first N (system, seed, case) groups in sorted order
         keep = sorted(cases)[:a.max_cases]
         cases, reads = {k: cases[k] for k in keep}, {k: reads[k] for k in keep}
@@ -191,6 +201,9 @@ def cmd_rows(a):
     if v not in L.REREAD_VARIANTS:
         sys.exit(f"unknown variant {v!r}")
     cases, reads, variants = load_reread(expand(a.reread, "reread_*.jsonl"))
+    if a.embedder:
+        cases = {k: c for k, c in cases.items() if keep_embedder(k, a.embedder, not a.no_shared)}
+        reads = {k: reads[k] for k in cases}
     if a.model:
         cases = {k: c for k, c in cases.items() if k[0] == a.model}
         reads = {k: reads[k] for k in cases}
@@ -202,9 +215,11 @@ def cmd_rows(a):
     for (m, sysname), n in sorted(per_sys.items()):
         print(f"reread cases: {m} / {sysname}: {n}")
     if a.expect_cases:
+        # with an encoder other than the main one only the encoder-dependent systems exist (bge-small runs)
+        want = set(a.expect_systems.split(",")) if a.expect_systems else set(L.SYSTEMS)
         short = {k: n for k, n in per_sys.items() if n != a.expect_cases}
-        if short or len({k[1] for k in per_sys}) != len(L.SYSTEMS):
-            sys.exit(f"stopped: expected {a.expect_cases} cases for each of the {len(L.SYSTEMS)} systems; got {per_sys}")
+        if short or {k[1] for k in per_sys} != want:
+            sys.exit(f"stopped: expected {a.expect_cases} cases for each of the {len(want)} systems; got {per_sys}")
     if v not in variants:
         sys.exit(f"variant {v} was not read in these files (read: {sorted(variants)})")
     reading = L.REREAD_VARIANTS[v][3]
@@ -270,6 +285,8 @@ def main():
     r.add_argument("--out", required=True)
     r.add_argument("--seeds", default=None)
     r.add_argument("--systems", default=None)
+    r.add_argument("--embedder", default=None, help="only this encoder's cases and the encoder-free systems ('none')")
+    r.add_argument("--no-shared", action="store_true", help="with --embedder: leave out the encoder-free systems")
     r.add_argument("--label", default=None)
     r.add_argument("--max-cases", type=int, default=0, help="smoke checks: reread only the first N system-cases")
     r.add_argument("--allow-other-model", action="store_true")
@@ -279,6 +296,9 @@ def main():
     w.add_argument("--variant", required=True)
     w.add_argument("--out", required=True)
     w.add_argument("--model", default=None, help="only this model's cases (reread folders can hold several models)")
+    w.add_argument("--embedder", default=None, help="only this encoder's cases and the encoder-free systems ('none')")
+    w.add_argument("--no-shared", action="store_true", help="with --embedder: leave out the encoder-free systems")
+    w.add_argument("--expect-systems", default=None, help="comma list of the systems --expect-cases requires (default: all five)")
     w.add_argument("--expect-cases", type=int, default=0,
                    help="stop unless every system has exactly this many (seed, case) rows (Qwen3-8B, Llama: 210)")
     w.add_argument("--inline-rows", nargs="+", default=None,

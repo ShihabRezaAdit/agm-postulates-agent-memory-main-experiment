@@ -20,6 +20,10 @@
 #   python llm/reread.py rows --model <m> --expect-cases 210 --reread results_llm/main/reread_<v> results_llm/main_kwv2/reread_<v> \
 #       --variant <v> --out results_llm/final_<v>_<m> --inline-rows results_llm/main results_llm/main_kwv2
 #   python llm/table6.py --tag final_<v>_<m>
+# bge-small block (encoder-dependent systems only), after the bge-small run is complete and merged:
+#   sbatch --export=ALL,MODEL=<m>,VARIANT=<v>,PART=without_kernelwrite,EMBEDDER=bge-small,GIT_COMMIT=...,GIT_DIRTY=... slurm/reread_main.slurm
+#   python llm/reread.py rows --model <m> --embedder bge-small --no-shared --expect-cases 210 --expect-systems "AppendRAG,Mem0-style" \
+#       --reread results_llm/main/reread_<v>_bge-small --variant <v> --out results_llm/final_<v>_<m> --inline-rows results_llm/main
 #SBATCH --job-name=agm-reread-main
 #SBATCH --account=proj-606
 #SBATCH --partition=gpu-h200
@@ -54,7 +58,16 @@ case "${PART:-}" in
   *) echo "PART must be without_kernelwrite or kernelwrite_only" >&2; exit 2;;
 esac
 SYS=(); [ -n "${SYSTEMS:-}" ] && SYS=(--systems "${SYSTEMS}")
+# EMBEDDER (25 December 2026): results_llm/main also holds the bge-small runs. EMBEDDER=minilm keeps the minilm cases
+# and the encoder-free systems; EMBEDDER=bge-small keeps only the bge-small cases (--no-shared) and writes to
+# reread_<VARIANT>_bge-small, so the two blocks never share a reread folder.
+OUTDIR="results_llm/${TAG}/reread_${VARIANT}"
+if [ -n "${EMBEDDER:-}" ]; then
+  SYS+=(--embedder "${EMBEDDER}")
+  [ "${EMBEDDER}" = minilm ] || { SYS+=(--no-shared); OUTDIR="${OUTDIR}_${EMBEDDER}"; }
+fi
+echo "encoder block: ${EMBEDDER:-all labels}; output ${OUTDIR}"
 echo "systems: ${SYSTEMS:-all}"
 python llm/reread.py read --contexts "results_llm/${TAG}/shards" --model "${MODEL}" --variants "${VARIANT}" --seeds "${SEED}" \
-  --test-seeds-ok --label "seed${SEED}" --out "results_llm/${TAG}/reread_${VARIANT}" ${SYS[@]+"${SYS[@]}"}
+  --test-seeds-ok --label "seed${SEED}" --out "${OUTDIR}" ${SYS[@]+"${SYS[@]}"}
 echo "end $(date -u +%FT%TZ)"

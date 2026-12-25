@@ -121,6 +121,13 @@ def main():
     s = decide(K, "```python\nclass MemoryStore:\n    memories = [{'id': 0}]\n```")
     check(s.bad_json == 1 and getattr(s, "fallback_used", 0) == 0 and [n.text for n in s.notes][-1] == "Ana lives in Lima.",
           "Python code: malformed, every new fact added (as version 1)")
+    for name, reply in (("integers", '{"memory": [0, 1]}'), ("a mix", '{"memory": [{"id": "0", "event": "NONE"}, 3]}'),
+                        ("a number", '{"memory": 5}'), ("a non-empty object", '{"memory": {"id": "0"}}')):
+        s = decide(K, reply)
+        check(s.bad_json == 1 and [n.text for n in s.notes][-1] == "Ana lives in Lima.",
+              f"events as {name} (job 4333069): malformed, every new fact added, the run goes on")
+    s = decide(K, '{"memory": []}')
+    check(s.bad_json == 0 and [n.text for n in s.notes] == ["Ana lives in Paris 0."], "empty event list: nothing changes (unchanged)")
     s1 = decide(v1cls, '```json\n[{"id": "0", "text": "x", "event": "UPDATE"}]\n```')
     check(s1.bad_json == 1, "version 1 (no fallback) counts the bare array as malformed")
 
@@ -183,6 +190,25 @@ def main():
                               os.path.join(tmp, "final2")], capture_output=True, text=True)
         check(rd.returncode == 0 and re_.returncode != 0 and "two reread files" in re_.stdout + re_.stderr,
               "reread rows refuses KernelWrite rows from both the main run and the rerun")
+        # a second encoder's runs in the same run folder (as bge-small in results_llm/main): --embedder keeps one block
+        enc2 = subprocess.run([sys.executable] + [("bm25" if c == "tfidf" else c) for c in main_args] +
+                              ["--systems", "AppendRAG,Mem0-style", "--tag", "main", "--save-contexts"], capture_output=True, text=True)
+        rx = subprocess.run([sys.executable, rr, "read", "--contexts", os.path.join(tmp, "main"), "--model", "mock", "--variants", "a",
+                             "--systems", others, "--label", "mixed", "--out", os.path.join(tmp, "rr3")], capture_output=True, text=True)
+        rbig = subprocess.run([sys.executable, rr, "rows", "--model", "mock", "--expect-cases", "2", "--reread", os.path.join(tmp, "rr3"),
+                               "--variant", "a", "--out", os.path.join(tmp, "f3")], capture_output=True, text=True)
+        rmin = subprocess.run([sys.executable, rr, "rows", "--model", "mock", "--embedder", "tfidf", "--expect-cases", "2",
+                               "--expect-systems", others, "--reread", os.path.join(tmp, "rr3"), "--variant", "a",
+                               "--out", os.path.join(tmp, "f4")], capture_output=True, text=True)
+        rb2 = subprocess.run([sys.executable, rr, "rows", "--model", "mock", "--embedder", "bm25", "--no-shared", "--expect-cases", "2",
+                              "--expect-systems", "AppendRAG,Mem0-style", "--reread", os.path.join(tmp, "rr3"), "--variant", "a",
+                              "--out", os.path.join(tmp, "f4")], capture_output=True, text=True)
+        f4 = sorted(os.path.basename(p) for p in glob.glob(os.path.join(tmp, "f4", "rows_*.csv")))
+        check(enc2.returncode == 0 and rx.returncode == 0 and rbig.returncode != 0 and "expected 2 cases" in rbig.stdout + rbig.stderr
+              and rmin.returncode == 0 and rb2.returncode == 0 and f4 == ["rows_mock_bm25_seed2002.csv", "rows_mock_none_seed2002.csv",
+                                                                          "rows_mock_tfidf_seed2002.csv"],
+              f"two encoders in one run folder: mixed counts stop; --embedder gives each block ({f4})"
+              + ("" if rmin.returncode == 0 and rb2.returncode == 0 else ": " + (rmin.stdout + rmin.stderr + rb2.stdout + rb2.stderr)[-500:]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("ALL PASS" if not FAIL else f"{len(FAIL)} FAILED")

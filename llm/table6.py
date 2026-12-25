@@ -18,11 +18,18 @@ Rules implemented (internal plan, reporting rules 1-10):
 - rows that do not use the encoder (FullContext and both KernelWrite rows, encoder label "none") are joined to
   every encoder block unchanged, so they are identical across encoders;
 - completeness is checked by unique (system, seed, case) keys against the expected case count;
+- every answer-level postulate (success, consistency, inclusion, vacuity, non-interference; the row columns are
+  violation flags) is reported per system with its violation rate [95% seed interval] and, for the layers, the added
+  rate over FullContext (paired per case) with 95% seed and case intervals: table6_postulates.csv and a section of
+  table6.md (added 25 December 2026; computed after H6 with its own bootstrap seed, so earlier numbers are unchanged).
+  The real-model rows carry answer-level flags only; store-level rates come from the exact-reasoner runs.
 - H6 (decided 22 December 2026, before any real-model test output): equivalence test of the repair. Per model,
   pooled over input classes, the added answer-level inconsistency of KernelWrite (model decides the writes) over
   FullContext (paired per case) is tested by two one-sided tests at 0.05, i.e. its 90% case-level paired bootstrap
-  interval is compared with the margin of +/-5 percentage points: inside -> "equivalent within 5 points"; partly
-  outside -> "inconclusive"; entirely outside -> "not removed". Per-class results are descriptive only (no label).
+  interval is compared with the margin of +/-5 percentage points: inside -> "equivalent within 5 points"; entirely
+  at or above +5 -> "not removed"; entirely at or below -5 -> "lower than the reference beyond the margin
+  (favourable)" (reporting correction, 25 December 2026; before it, this case was also labelled "not removed");
+  otherwise -> "inconclusive". Per-class results are descriptive only (no label).
   Both systems are encoder-free, so the test uses the encoder label "none" once per model; it is never excluded.
   Output: h6_equivalence.csv and a section of table6.md. Checks (completeness, unparsed answers under option
   scoring) are also written to table6_checks.json.
@@ -41,14 +48,24 @@ H6_MARGIN = 5.0          # percentage points, fixed before any real-model test o
 H6_LEVEL = 0.90          # two one-sided tests at 0.05
 
 
+POSTULATE_NAMES = {"success": "success", "consistency": "consistency", "inclusion": "inclusion", "vacuity": "vacuity",
+                   "relevance": "non-interference"}      # row column "relevance" holds the non-interference flag
+FAVOURABLE = "lower than the reference beyond the margin (favourable)"
+
+
 def h6_label(lo, hi, margin=H6_MARGIN):
-    """Equivalence label from a 90% interval (percentage points): inside the open margin, entirely outside, or between."""
+    """Equivalence label from a 90% interval (percentage points) of the added inconsistency (KernelWrite minus
+    FullContext). Reporting correction of 25 December 2026 (the test is unchanged): the direction is kept apart.
+    Whole interval inside (-margin, +margin) -> equivalent; whole interval at or above +margin -> not removed; whole
+    interval at or below -margin -> lower than the reference beyond the margin (favourable); else inconclusive."""
     if lo is None or hi is None:
         return "no interval"
     if -margin < lo and hi < margin:
         return f"equivalent within {margin:g} points"
-    if lo >= margin or hi <= -margin:
+    if lo >= margin:
         return "not removed"
+    if hi <= -margin:
+        return FAVOURABLE
     return "inconclusive"
 
 
@@ -241,6 +258,39 @@ def main():
             for t in h6rows:
                 w.writerow({k: (f"{v[0]:.2f}..{v[1]:.2f}" if isinstance(v, tuple) and None not in v else ("" if isinstance(v, tuple) else v)) for k, v in t.items()})
 
+    # every answer-level postulate, after H6 with its own bootstrap seed (the numbers above are unchanged)
+    prng = random.Random(a.boot_seed + 2)
+    prows = []
+    for t in table:
+        model, enc, sysname = t["model"], t["encoder"], t["system"]
+        block = [r for r in by_model[model] if r["embedder"] in ("none", enc)]
+        ref = {(r["seed"], r["case"]): r for r in block if r["system"] == REFERENCE}
+        srows = [r for r in block if r["system"] == sysname]
+        for k in POSTULATES:
+            rec = dict(model=model, encoder=enc, system=sysname, postulate=POSTULATE_NAMES[k], cases=len(srows),
+                       violation_pct=t[f"{k}_pct"], violation_seed_ci=t[f"{k}_seed_ci"])
+            if sysname != REFERENCE:
+                diffs, cases = defaultdict(list), {}
+                for r in srows:
+                    kk = (r["seed"], r["case"])
+                    if kk not in ref or r[k] is None or ref[kk][k] is None:
+                        continue
+                    d = int(r[k]) - int(ref[kk][k])
+                    diffs[r["seed"]].append(d)
+                    cases[kk] = [d]
+                ds = [d for v in diffs.values() for d in v]
+                rec.update(added_pp=pct(mean(ds)), added_seed_ci=tuple(pct(x) for x in boot(diffs, mean, a.resamples, prng)),
+                           added_case_ci=tuple(pct(x) for x in boot(cases, mean, a.resamples, prng)), added_n=len(ds))
+            prows.append(rec)
+    with open(os.path.join(outdir, "table6_postulates.csv"), "w", newline="") as fh:
+        pf = ["model", "encoder", "system", "postulate", "cases", "violation_pct", "violation_seed_ci", "added_pp",
+              "added_seed_ci", "added_case_ci", "added_n"]
+        w = csv.DictWriter(fh, fieldnames=pf)
+        w.writeheader()
+        for t in prows:
+            w.writerow({k: (f"{v[0]:.2f}..{v[1]:.2f}" if isinstance(v, tuple) and None not in v else ("" if isinstance(v, tuple) else v))
+                        for k, v in ((f, t.get(f)) for f in pf)})
+
     fields = sorted({k for t in table for k in t}, key=lambda k: (k not in ("model", "encoder", "system", "cases"), k))
     with open(os.path.join(outdir, "table6.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
@@ -267,10 +317,20 @@ def main():
     if h6rows:
         md += ["", f"H6, equivalence test of {H6_SYSTEM} against FullContext (added answer-level inconsistency, paired per case; "
                    f"two one-sided tests at 0.05 = 90% case-level paired bootstrap interval; margin +/-{H6_MARGIN:g} points; "
-                   "per model, pooled over input classes; per-class rows are descriptive only).", "",
+                   "per model, pooled over input classes; per-class rows are descriptive only). Labels: whole interval inside "
+                   f"+/-{H6_MARGIN:g} -> equivalent; at or above +{H6_MARGIN:g} -> not removed; at or below -{H6_MARGIN:g} -> "
+                   "lower than the reference beyond the margin (favourable); otherwise inconclusive.", "",
                "| Model | Subset | Cases | Discordant | Added pp | 90% CI (cases) | 90% CI (seeds) | Label |", "|---|---|---|---|---|---|---|---|"]
         for t in h6rows:
             md.append(f"| {t['model']} | {t['subset']} | {t['cases']} | {t['discordant']} | {f2(t['added_pp'])} | {ci(t['ci90_case'])} | {ci(t['ci90_seed'])} | {t['label']} |")
+    if prows:
+        md += ["", "Every answer-level postulate (violation % [95% seed CI]; for the layers, added pp over FullContext, paired per "
+                   "case, [95% seed CI] [95% case CI]). The real-model rows carry answer-level flags only; store-level rates "
+                   "come from the exact-reasoner runs.", "",
+               "| Model | Encoder | System | Postulate | Violation % | Added pp [seed CI] [case CI] |", "|---|---|---|---|---|---|"]
+        for t in prows:
+            add = "reference" if t["system"] == REFERENCE else (f2(t.get("added_pp")) + " " + ci(t.get("added_seed_ci")) + " " + ci(t.get("added_case_ci")))
+            md.append(f"| {t['model']} | {t['encoder']} | {t['system']} | {t['postulate']} | {f2(t['violation_pct'])} {ci(t['violation_seed_ci'])} | {add} |")
     open(os.path.join(outdir, "table6.md"), "w").write("\n".join(md) + "\n")
     import json
     with open(os.path.join(outdir, "table6_checks.json"), "w") as fh:
