@@ -32,6 +32,11 @@ MODEL="${MODEL:-qwen3-8b}"
 RUN="results_llm/${TAG:-meme_${MODEL}}"
 source slurm/common_env.sh
 export HF_HUB_OFFLINE=1
-python llm/meme_transfer.py reread --contexts "${RUN}" --model "${MODEL}" --variant "${VARIANT}" --out "${RUN}/reread"
+# KernelWrite v2 rerun (25 December 2026): if ${RUN}_kwv2 exists, its contexts are read after the main run's, so for
+# a (system, episode) in both the rerun replaces the main run (llm/meme_transfer.py load_contexts keeps the later one).
+CTX=("${RUN}")
+if [ -d "${RUN}_kwv2" ]; then CTX+=("${RUN}_kwv2"); fi
+echo "contexts, in order: ${CTX[*]}"
+python llm/meme_transfer.py reread --contexts "${CTX[@]}" --model "${MODEL}" --variant "${VARIANT}" --out "${RUN}/reread"
 python llm/meme_transfer.py summary --rows "${RUN}/reread/meme_reread_${MODEL}_${VARIANT}.csv" --out "${RUN}/summary" --label "${MODEL}_${VARIANT}"
 echo "end $(date -u +%FT%TZ)"

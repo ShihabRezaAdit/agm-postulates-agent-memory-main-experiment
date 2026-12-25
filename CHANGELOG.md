@@ -147,6 +147,14 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 25 December 2026 (MEME reread with the KernelWrite v2 rerun; mem0ai naming recorded)
+
+- `slurm/meme_reread.slurm`: reads results_llm/<run>_kwv2 after the main run's contexts when it exists, so the
+  KernelWrite v2 rerun of MEME shard 0 replaces the v1 contexts of the same (system, episode). Mock check on the real
+  data (shard 0, 7 episodes, then a KernelWrite-only rerun): 28 reads, 7 per system, no duplicate question.
+- Decisions log (internal plan): mem0ai package check, write-event agreement 72.9%, write step alone 73.3%, below the
+  90% rule fixed before the run: the name stays "Mem0-style".
+
 ## 25 December 2026 (encoder blocks in rereads; table6 postulates and H6 direction; Phi crash; Mem0 diagnosis)
 
 - Qwen3-8B rows stopped (AppendRAG 351, Mem0-style 344 cases): the reread of results_llm/main also took the bge-small
