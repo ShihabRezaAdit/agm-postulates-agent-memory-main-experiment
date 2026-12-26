@@ -175,17 +175,26 @@ def main():
     ap.add_argument("--save-raw", action="store_true",
                     help="diagnosis: write every call's prompt, raw output and parse result to <out>/<tag>/raw/*.jsonl "
                          "(debug mode only; never part of the result rows)")
+    ap.add_argument("--raw-test-diagnosis", action="store_true",
+                    help="EXPLORATORY (26 December 2026): allow --save-raw in test mode for one test seed and one system, under a "
+                         "tag starting with explo_ (the Phi-4-mini KernelWrite diagnosis); results go only to that tag")
     a = ap.parse_args()
     shard = parse_shard(a.shard)
     if a.save_raw and a.mode != "debug":
-        sys.exit("refused: --save-raw is for diagnosis on debugging seeds (debug mode) only")
+        if not a.raw_test_diagnosis:
+            sys.exit("refused: --save-raw is for diagnosis on debugging seeds (debug mode) only")
+        if a.seeds != 1 or not a.tag.startswith("explo_") or a.systems == "all" or "," in a.systems:
+            sys.exit("refused: --raw-test-diagnosis needs one seed (--seeds 1), one named system and a tag starting with explo_")
 
     seeds = list(range(a.seed_start, a.seed_start + a.seeds))
     check_seeds(a.mode, a.model, seeds)
     names = list(L.SYSTEMS) if a.systems == "all" else [s.strip() for s in a.systems.split(",")]
     for n in names:
-        if n not in L.SYSTEMS:
-            sys.exit(f"unknown system {n!r}; choose from {list(L.SYSTEMS)}")
+        if n not in L.ALL_SYSTEMS:
+            sys.exit(f"unknown system {n!r}; choose from {list(L.ALL_SYSTEMS)}")
+    exploratory = sorted(n for n in names if n in L.EXPLORATORY_SYSTEMS)
+    if exploratory and not a.tag.startswith("explo_"):
+        sys.exit(f"refused: exploratory systems {exploratory} write only under a tag starting with explo_ (got {a.tag!r})")
 
     outdir = os.path.abspath(os.path.join(a.out, a.tag))
     os.makedirs(outdir, exist_ok=True)
@@ -209,11 +218,12 @@ def main():
                 shard=None if not shard else dict(index=shard[0], count=shard[1], rule="position of (seed, case index) modulo count"),
                 cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
                 chat_template_check=getattr(llm, "template_check", None), raw_output_file=None,
-                read_mode=a.read_mode, decision_tokens={n: getattr(L.SYSTEMS[n][0], "decision_tokens", None) for n in names},
+                read_mode=a.read_mode, decision_tokens={n: getattr(L.ALL_SYSTEMS[n][0], "decision_tokens", None) for n in names},
                 kernel_write=dict(version=L.KERNEL_WRITE_VERSION, prefill=L.KERNEL_REPLY_PREFILL, reply_limit=L.LLMKernelModel.decision_tokens,
                                   fallback="bare_list_events after the parser fails"),
                 generation_max_new_tokens=L.GEN_MAX_NEW_TOKENS if a.read_mode == "generate" else None,
-                save_contexts=a.save_contexts)
+                save_contexts=a.save_contexts, exploratory=bool(exploratory) or bool(a.raw_test_diagnosis),
+                extra_variants_sha256=L.extra_variants_hash())
     prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
                                      f"{stag.replace('.', '_')}_pid{os.getpid()}.json")
     if a.save_raw:
@@ -229,7 +239,7 @@ def main():
     position = -1                      # position of (seed, case index) in the ordered list of all cases of this run
     for seed in seeds:
         files, cfiles = {}, {}
-        for enc in sorted({(a.embedder if L.SYSTEMS[n][1] else "none") for n in names}):
+        for enc in sorted({(a.embedder if L.ALL_SYSTEMS[n][1] else "none") for n in names}):
             base = f"rows_{a.model}_{enc}_seed{seed}"
             here = sharddir if shard else outdir
             rows = os.path.join(here, f"{base}{stag}.csv")
@@ -258,7 +268,7 @@ def main():
                     continue
                 ents = [case["entity"], (case["entity"] + 1) % case["n_ent"]]      # focal person and one control person
                 for name in names:
-                    cls, uses_enc = L.SYSTEMS[name]
+                    cls, uses_enc = L.ALL_SYSTEMS[name]
                     enc = a.embedder if uses_enc else "none"
                     rows_path, done, (rfh, rw), (cfh, cw) = files[enc]
                     if (name, str(case["id"])) in done:

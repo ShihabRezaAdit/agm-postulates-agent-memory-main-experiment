@@ -147,6 +147,36 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 26 December 2026 (four EXPLORATORY experiments, not in the analysis plan; decided by the authors)
+
+All four are exploratory and are labelled so in every output; the confirmatory results and the final_e2_* folders
+are not changed. Test seeds 1000-1004 (Qwen3-14B 1000-1001), same cases (fingerprint checked at the start of every
+job), frozen reader e2, MiniLM, gpu-h200.
+- `llm/llm_backend.py`: `RECENCY_INSTRUCTION` and read variant `e2r` (in `EXTRA_READ_VARIANTS`, not in
+  `REREAD_VARIANTS`): the frozen reader e2 with one fixed instruction on its own line right before the memories.
+  New system "Last-write-wins store" (`LastWriteWins`, `LLMLastWrite`): no model in the write path, no kernels; a new
+  note replaces every stored note about the same person and attribute, otherwise it is appended; read through the
+  store-context format of KernelWrite. It is in `EXPLORATORY_SYSTEMS` / `ALL_SYSTEMS`, not in `SYSTEMS`.
+  `prompt_hash()` and `reread_variants_hash()` are unchanged.
+- `llm/run_llm.py`: exploratory systems run only under a tag starting with `explo_`; `--raw-test-diagnosis` allows
+  `--save-raw` in test mode for one seed, one system and an `explo_` tag only; provenance records `exploratory` and
+  `extra_variants_sha256`.
+- `llm/reread.py`: read accepts `e2r` (records the instruction and its hash); rows accepts `e2r` and
+  `--system-label OLD=NEW`.
+- `llm/explo_tables.py` (new): recency, lww, phi-check, phi-classify and meme-shared summaries; every output starts
+  with "EXPLORATORY (not in the analysis plan)"; existing outputs are never overwritten; exploratory bootstrap seed
+  20261226.
+- `llm/test_explo.py` (new, mock model): ALL PASS. test_reread, test_kernel_v2, test_reading still ALL PASS;
+  test_case_determinism PASS (329 cases, c6e3b041...a831).
+- `slurm/explo_recency_reread.slurm`, `slurm/explo_lww.slurm` (arrays of 22: model x seed), `slurm/explo_phi_diag.slurm`
+  (Phi-4-mini, seed 1000).
+- Recency instruction approved by the authors as written in `llm_backend.RECENCY_INSTRUCTION` before submission.
+- Submitted (26 December 2026) with command-line overrides of the scripts' #SBATCH values: --cpus-per-task=2 (project
+  CPU quota) and --nice=0 for all three; recency --array=0-21%5 --time=01:00:00; last-write-wins
+  --array=0-21%4 --time=01:30:00; Phi diagnosis --time=03:00:00. The script files keep their own values.
+- The fourth exploratory experiment, the MEME transfer on Llama-3.1-8B-Instruct, is deferred and not run (authors,
+  26 December 2026); it would use the existing `slurm/meme_array.slurm` and `slurm/meme_reread.slurm`.
+
 ## 25 December 2026 (MEME reread with the KernelWrite v2 rerun; mem0ai naming recorded)
 
 - `slurm/meme_reread.slurm`: reads results_llm/<run>_kwv2 after the main run's contexts when it exists, so the

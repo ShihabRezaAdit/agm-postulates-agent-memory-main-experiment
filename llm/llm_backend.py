@@ -205,8 +205,11 @@ def read_variant(llm, prompt, options, key, kind="question"):
     letter_avg: per-option average letter log-probability over the four orders, letter_mass (mean over the orders),
     answers per order, and answer_half1 (average over the two orders with "unknown" last) / answer_reordered (average
     over the two orders with "unknown" first) for the position check."""
-    _, rule, example, reading, prefix, _ = REREAD_VARIANTS[key]
+    extra = key in EXTRA_READ_VARIANTS          # exploratory (26 December 2026): base variant plus the recency instruction
+    _, rule, example, reading, prefix, _ = REREAD_VARIANTS[EXTRA_READ_VARIANTS[key][1] if extra else key]
     p = variant_prompt(prompt, rule, example) if (rule or example) else prompt
+    if extra:
+        p = recency_prompt(p)
     pre = ANSWER_PREFIX if prefix else None
     if reading == "summed":
         res = llm.choose(p, options, kind=kind, prefix=pre)
@@ -857,3 +860,66 @@ def prompt_hash():
     return hashlib.sha256("\n----\n".join([READ_PROMPT, UPDATE_PROMPT, KERNEL_UPDATE_PROMPT, GEN_SUFFIX,
                                             R.DEFAULT_UPDATE_MEMORY_PROMPT, KERNEL_REPLY_PREFILL,
                                             f"kernel write version {KERNEL_WRITE_VERSION}"]).encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# EXPLORATORY additions (authors' decision, 26 December 2026; not in the analysis plan; answers to likely reviewer
+# objections). Nothing here changes the frozen reader (variant e2), the five planned systems, READ_PROMPT or
+# prompt_hash(); the confirmatory results are not touched.
+#
+# (1) Full-context agent with recency instruction: the full-context agent's saved read contexts read again with the
+#     frozen reader e2 plus one fixed instruction placed immediately before the memories (the history). READ_PROMPT
+#     already says "Each memory has a time stamp; if two memories cannot both be true, trust the more recent one."; the
+#     instruction states it once more, before the history, and names conflicts through the rules explicitly.
+RECENCY_INSTRUCTION = ("The memories are listed in time order. If a later memory contradicts an earlier one, directly "
+                       "or through the rules, the later memory is correct and the earlier information no longer holds.")
+# key -> (description, base reread variant)
+EXTRA_READ_VARIANTS = {"e2r": ("frozen reader e2 with the recency instruction before the memories (exploratory)", "e2")}
+
+
+def recency_prompt(prompt):
+    """A READ_PROMPT text (any reread variant of it) with RECENCY_INSTRUCTION on its own line right before the memories;
+    everything else unchanged."""
+    marker = "\nMemories:\n"
+    if prompt.count(marker) != 1:
+        raise ValueError("not a READ_PROMPT")
+    head, rest = prompt.split(marker)
+    return head + "\n" + RECENCY_INSTRUCTION + marker + rest
+
+
+def extra_variants_hash():
+    import hashlib
+    return hashlib.sha256((RECENCY_INSTRUCTION + "|" + "|".join(f"{k}:{v[1]}" for k, v in sorted(EXTRA_READ_VARIANTS.items()))).encode()).hexdigest()
+
+
+# (2) Last-write-wins store: deterministic writes, no model and no kernels. Every fact of a message is one literal
+#     (world.make_msg), so its attribute is known (Note.attr); a new fact note replaces every stored note about the same
+#     person and the same attribute (positive or negative), and is otherwise appended; a message without facts (inert)
+#     is appended. Questions are answered from all of the person's notes, in the same store-context format as
+#     KernelWrite (every stored note about the person, in time order).
+class LastWriteWins(FullContext):
+    name = "Last-write-wins store"
+
+    def write(self, msg):
+        self.writes += 1
+        if not msg.facts:
+            self._new(msg.text, INERT_F, msg.t, msg.entity)
+            return
+        for i, (text, f) in enumerate(msg.facts):
+            if len(f.lits) != 1:
+                raise ValueError(f"last-write-wins store: a fact with {len(f.lits)} literals has no single attribute: {text!r}")
+            (_, attr, _, _) = f.lits[0]
+            self.notes = [n for n in self.notes if not (n.ent == msg.entity and n.attr == attr)]
+            self._new(text, f, msg.t + 1e-3 * i, msg.entity)
+
+
+class LLMLastWrite(LLMReaderMixin, LastWriteWins):
+    """Last-write-wins store (exploratory): deterministic writes; the model only answers, from the person's notes."""
+    def notes_for(self, q, e):
+        return [n for n in self.notes if n.ent == e]
+
+
+# exploratory systems: run only when named (run_llm.py --systems); never part of "all", of table6.py or of the
+# confirmatory rows
+EXPLORATORY_SYSTEMS = {"Last-write-wins store": (LLMLastWrite, False)}
+ALL_SYSTEMS = dict(SYSTEMS, **EXPLORATORY_SYSTEMS)

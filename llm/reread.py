@@ -100,8 +100,8 @@ def prompt_of(r):
 def cmd_read(a):
     variants = [v.strip() for v in a.variants.split(",")]
     for v in variants:
-        if v not in L.REREAD_VARIANTS:
-            sys.exit(f"unknown variant {v!r}; choose from {list(L.REREAD_VARIANTS)}")
+        if v not in L.REREAD_VARIANTS and v not in L.EXTRA_READ_VARIANTS:
+            sys.exit(f"unknown variant {v!r}; choose from {list(L.REREAD_VARIANTS) + list(L.EXTRA_READ_VARIANTS)}")
     seeds = {int(x) for x in a.seeds.split(",")} if a.seeds else None
     systems = {x.strip() for x in a.systems.split(",")} if a.systems else None
     if seeds and any(s < 2000 or 1000 <= s <= 1004 for s in seeds) and not a.test_seeds_ok:
@@ -131,7 +131,9 @@ def cmd_read(a):
     n = 0
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(json.dumps(dict(kind="run", model=a.model, model_id=llm.name, model_revision=llm.revision, variants=variants,
-                                 variant_descriptions={v: L.REREAD_VARIANTS[v][0] for v in variants},
+                                 variant_descriptions={v: (L.REREAD_VARIANTS.get(v) or L.EXTRA_READ_VARIANTS[v])[0] for v in variants},
+                                 extra_variants_sha256=L.extra_variants_hash(),
+                                 recency_instruction=L.RECENCY_INSTRUCTION if any(v in L.EXTRA_READ_VARIANTS for v in variants) else None,
                                  reread_variants_sha256=L.reread_variants_hash(), read_prompt_sha256=L.prompt_hash(),
                                  contexts=a.contexts, seeds=sorted(seeds) if seeds else None, systems=sorted(systems) if systems else None,
                                  versions=versions(), slurm_job_id=os.environ.get("SLURM_JOB_ID"), **git_provenance())) + "\n")
@@ -198,8 +200,14 @@ def beliefs(rs, case, answer):
 
 def cmd_rows(a):
     v = a.variant
-    if v not in L.REREAD_VARIANTS:
+    if v not in L.REREAD_VARIANTS and v not in L.EXTRA_READ_VARIANTS:
         sys.exit(f"unknown variant {v!r}")
+    relabel = {}
+    for item in (a.system_label or []):      # exploratory: OLD=NEW renames a system in the written rows
+        if "=" not in item:
+            sys.exit(f"--system-label needs OLD=NEW, got {item!r}")
+        old, new = item.split("=", 1)
+        relabel[old] = new
     cases, reads, variants = load_reread(expand(a.reread, "reread_*.jsonl"))
     if a.embedder:
         cases = {k: c for k, c in cases.items() if keep_embedder(k, a.embedder, not a.no_shared)}
@@ -222,7 +230,7 @@ def cmd_rows(a):
             sys.exit(f"stopped: expected {a.expect_cases} cases for each of the {len(want)} systems; got {per_sys}")
     if v not in variants:
         sys.exit(f"variant {v} was not read in these files (read: {sorted(variants)})")
-    reading = L.REREAD_VARIANTS[v][3]
+    reading = L.REREAD_VARIANTS[L.EXTRA_READ_VARIANTS[v][1] if v in L.EXTRA_READ_VARIANTS else v][3]
     inline = {}
     overridden = {}
     for folder in (a.inline_rows or []):   # merged rows of each run folder (not subfolders or shards); later folders win
@@ -252,7 +260,7 @@ def cmd_rows(a):
                 K0, K1 = beliefs(rs, c, lambda r: r["results"][v]["answer"])
                 chk = P.check_basic(K0, K1, phi)
                 row = {f: "" for f in FIELDS}
-                row.update(model=model, embedder=enc, system=key[2], seed=seed, case=key[4], cls=c.get("cls", ""))
+                row.update(model=model, embedder=enc, system=relabel.get(key[2], key[2]), seed=seed, case=key[4], cls=c.get("cls", ""))
                 ir = inline.get(key)
                 if ir:
                     for f in ("cls", "decisions", "bad_json", "llm_calls", "llm_seconds"):
@@ -304,6 +312,8 @@ def main():
     w.add_argument("--inline-rows", nargs="+", default=None,
                    help="run folders with merged inline rows; for the same row a later folder wins (KernelWrite v2: "
                         "results_llm/main then results_llm/main_kwv2)")
+    w.add_argument("--system-label", nargs="+", default=None,
+                   help="EXPLORATORY: OLD=NEW renames a system in the written rows (e.g. FullContext=Full-context agent with recency instruction)")
     a = ap.parse_args()
     cmd_read(a) if a.cmd == "read" else cmd_rows(a)
 
