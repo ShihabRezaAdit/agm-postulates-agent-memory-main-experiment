@@ -171,9 +171,11 @@ job), frozen reader e2, MiniLM, gpu-h200.
 - `slurm/explo_recency_reread.slurm`, `slurm/explo_lww.slurm` (arrays of 22: model x seed), `slurm/explo_phi_diag.slurm`
   (Phi-4-mini, seed 1000).
 - Recency instruction approved by the authors as written in `llm_backend.RECENCY_INSTRUCTION` before submission.
-- Submitted (26 December 2026) with command-line overrides of the scripts' #SBATCH values: --cpus-per-task=2 (project
-  CPU quota) and --nice=0 for all three; recency --array=0-21%5 --time=01:00:00; last-write-wins
-  --array=0-21%4 --time=01:30:00; Phi diagnosis --time=03:00:00. The script files keep their own values.
+- Submitted (26 December 2026) from one commit (this code and the first version of this entry), with command-line overrides of
+  the scripts' #SBATCH values: --cpus-per-task=2 (project CPU quota) and --nice=0 for every job; recency as two
+  arrays, tasks 0-19 with --array=0-19%4 --time=01:00:00 and tasks 20-21 (Qwen3-14B) with --array=20-21
+  --time=02:00:00; last-write-wins --array=0-21%3 --time=01:30:00; Phi diagnosis --time=03:00:00. The script files
+  keep their own values.
 - The fourth exploratory experiment, the MEME transfer on Llama-3.1-8B-Instruct, is deferred and not run (authors,
   26 December 2026); it would use the existing `slurm/meme_array.slurm` and `slurm/meme_reread.slurm`.
 
