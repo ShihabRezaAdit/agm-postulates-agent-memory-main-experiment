@@ -180,7 +180,7 @@ def main():
                   "--expected-cases", str(n), "--resamples", "200"])
         md = os.path.join(summ, "controls_summary.md")
         txt = open(md).read() if os.path.exists(md) else ""
-        check(pr.returncode == 0 and txt.startswith("EXPLORATORY") and "minus Person-filtered" in txt and "By input class" in txt,
+        check(pr.returncode == 0 and txt.startswith("EXPLORATORY") and "minus Person-filtered" in txt and "By input class" in txt and "Random deletion matched to KernelWrite on stored note count" in txt,
               "controls table written, marked EXPLORATORY, with KernelWrite minus each control and the per-class table")
         pr = run(["llm/explo_tables.py", "controls", "--model", "mock", "--controls", crow, "--final", final, "--out", summ,
                   "--expected-cases", str(n)], ok=False)

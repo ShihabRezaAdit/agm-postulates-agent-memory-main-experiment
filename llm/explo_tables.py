@@ -46,6 +46,7 @@ FCR = "Full-context agent with recency instruction"
 LWW = "Last-write-wins store"
 PFA = "Person-filtered append-only store"
 RDM = "Random deletion matched to KernelWrite"
+RDM_LABEL = "Random deletion matched to KernelWrite on stored note count"   # display label (authors, 26 December 2026)
 CLASSES = ["consistent", "redundant", "direct", "indirect", "mixed", "joint", "retract"]
 SEED = 20261226
 COMPARE = ("success", "consistency", "inclusion", "vacuity", "relevance", "answers", "decisions", "bad_json")
@@ -255,9 +256,10 @@ def cmd_controls(a):
             v, cnt, lo, hi = rate_ci(rs, k, rng, a.resamples)
             cells.append(f"{100 * v:.1f} {ci_str(lo, hi)}" + (f" (n={cnt})" if cnt != len(rs) else "") if v is not None else "")
             recs.append(dict(model=a.model, system=s, cls="all", postulate=PNAME[k], comparison="rate", value=v, n=cnt, seed_ci=f"{lo}..{hi}", case_ci=""))
-        L.append(f"| {s} | " + " | ".join(cells) + " |")
-    pairs = [(s, FC, f"{s} minus the full-context agent") for s in (PFA, RDM)] + \
-            [(KM, s, f"KernelWrite (model decides the writes) minus {s}") for s in (PFA, RDM)]
+        L.append(f"| {RDM_LABEL if s == RDM else s} | " + " | ".join(cells) + " |")
+    lab = lambda s: RDM_LABEL if s == RDM else s
+    pairs = [(s, FC, f"{lab(s)} minus the full-context agent") for s in (PFA, RDM)] + \
+            [(KM, s, f"KernelWrite (model decides the writes) minus {lab(s)}") for s in (PFA, RDM)]
     for x, y, title in pairs:
         L += ["", f"{title}, paired per case (pp [95% seed CI] [95% case CI]):", "",
               "| " + " | ".join(PNAME[k] for k in POST) + " |", "|" + "---|" * len(POST)]
@@ -273,7 +275,7 @@ def cmd_controls(a):
               "(effect estimate; exploratory, no test):", "", "| Control | Cases | pp | 90% CI (cases) |", "|---|---|---|---|"]
     for s in (PFA, RDM):
         h = added(d[KM], d[s], "consistency", rng, a.resamples, level=0.90)
-        L.append(f"| {s} | {h['n']} | {100 * h['pp']:.1f} | {ci_str(*h['case'])} |")
+        L.append(f"| {lab(s)} | {h['n']} | {100 * h['pp']:.1f} | {ci_str(*h['case'])} |")
         recs.append(dict(model=a.model, system=KM, cls="all", postulate="consistency", comparison=f"minus {s} (90% case CI)",
                          value=h["pp"], n=h["n"], seed_ci="", case_ci="{}..{}".format(*h["case"])))
     L += ["", "By input class (violation %; n in brackets where a postulate is undefined for some cases):", "",
@@ -286,7 +288,7 @@ def cmd_controls(a):
                 v, cnt = T6.rate(rs, k)
                 cells.append("" if v is None else (f"{100 * v:.1f}" + (f" ({cnt})" if cnt != len(rs) else "")))
                 recs.append(dict(model=a.model, system=s, cls=c, postulate=PNAME[k], comparison="rate", value=v, n=cnt, seed_ci="", case_ci=""))
-            L.append(f"| {c} | {s} | " + " | ".join(cells) + " |")
+            L.append(f"| {c} | {lab(s)} | " + " | ".join(cells) + " |")
     open(md, "w").write("\n".join(L) + "\n")
     with open(csvp, "w", newline="") as fh:
         fh.write(HEADER + "\n")

@@ -176,6 +176,12 @@ Exploratory and labelled so in every output; the confirmatory results and the fi
   vacuity among cases consistent after the input; with --reread, inclusion among cases consistent before the input).
   Run on the laptop: results_llm/explo_baselines/unknown and joint_rows_only (an earlier joint output with a broken
   table header is in results_llm/explo_baselines/_to_delete).
+- Submitted (26 December 2026): `sbatch --cpus-per-task=2 --nice=0 --time=01:30:00 --array=0-21%10` with the
+  GIT_COMMIT and GIT_DIRTY exports, without a dependency on the running jobs (the 10-GPU cap is enforced by Slurm; the
+  recency arrays 4333735 and 4333736 run at nice 10000, so the controls go first).
+- Display label of the second control, decided by the authors: "Random deletion matched to KernelWrite on stored note
+  count" (`explo_tables.RDM_LABEL`; the system key in the code and the rows stays "Random deletion matched to
+  KernelWrite").
 - `llm/explo_tables.py`: subcommand `phi-took` (Phi-4-mini "took the input" from the saved write decision of the input's
   own write, not from the success flag; seed of the diagnosis only). `llm/test_explo.py` covers it: ALL PASS.
 
