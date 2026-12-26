@@ -147,6 +147,38 @@ Mem0-style decisions were cut. Changes (user decisions, logged in the internal p
   code); `llm/test_option_scoring.py` (tiny random Qwen3-style model on CPU: batched option scoring equals one
   unpadded forward pass per option; fails when the position arithmetic is broken).
 
+## 26 December 2026 (EXPLORATORY controls after the outside review; not in the analysis plan; decided by the authors)
+
+Exploratory and labelled so in every output; the confirmatory results and the final_e2_* folders are not changed.
+- `llm/llm_backend.py`: two exploratory systems (in `EXPLORATORY_SYSTEMS`, not in `SYSTEMS`).
+  "Person-filtered append-only store" (`LLMPersonAppend`): writes as the full-context agent (every message appended,
+  nothing replaced or deleted, no model in the write path); questions read from every stored note about the person
+  asked about, in KernelWrite's store-context format. Review point: KernelWrite reads only the person's notes.
+  "Random deletion matched to KernelWrite" (`LLMRandomDelete`): the same store, cut at random at each read to the
+  number of notes about that person that KernelWrite (model decides the writes, v2) held at the same read (model, seed,
+  case, person, stage). Review point: does KernelWrite just forget? The number of individual DELETE events is not
+  saved in the rows or contexts, so the match is on KernelWrite's stored note count (net of its ADD, UPDATE and DELETE
+  events). Fixed seed: random.Random("20261226|model|seed|case|person|stage"); one subset per person and stage, the
+  two stages drawn independently; where KernelWrite held more notes than the store, every note is kept (case line
+  field `matched_capped`). `prompt_hash()`, `reread_variants_hash()` and `SYSTEMS` are unchanged.
+- `llm/run_llm.py`: `--matched-sizes` (required by the random-deletion control; the file's model must match; its hash
+  goes into the provenance record); the case key is passed to a system that has `set_case`.
+- `llm/explo_kw_sizes.py` (new): KernelWrite's note count per read from its saved read contexts; stops on unequal
+  counts for one person and stage, on a case found twice, and never overwrites.
+- `llm/explo_tables.py`: subcommand `controls` (five postulates overall and per input class; each control minus the
+  full-context agent; KernelWrite minus each control, 95% seed and case intervals, and a 90% case interval for
+  answer-level inconsistency as an effect estimate).
+- `llm/test_explo_controls.py` (new, mock model): ALL PASS. test_explo, test_reread and test_kernel_v2 still ALL PASS.
+- `slurm/explo_controls.slurm` (new): array of 22 (model x seed): KernelWrite counts from results_llm/main_kwv2/shards
+  when it holds the model and seed, else results_llm/main/shards; run of both controls; e2 reread.
+- `llm/explo_baselines.py` (new, CPU, no model): `unknown` (always-unknown agent from the regenerated cases, checked
+  equal to the final rows' seeds, case indices and input classes) and `joint` (consistent and successful; success and
+  vacuity among cases consistent after the input; with --reread, inclusion among cases consistent before the input).
+  Run on the laptop: results_llm/explo_baselines/unknown and joint_rows_only (an earlier joint output with a broken
+  table header is in results_llm/explo_baselines/_to_delete).
+- `llm/explo_tables.py`: subcommand `phi-took` (Phi-4-mini "took the input" from the saved write decision of the input's
+  own write, not from the success flag; seed of the diagnosis only). `llm/test_explo.py` covers it: ALL PASS.
+
 ## 26 December 2026 (four EXPLORATORY experiments, not in the analysis plan; decided by the authors)
 
 All four are exploratory and are labelled so in every output; the confirmatory results and the final_e2_* folders

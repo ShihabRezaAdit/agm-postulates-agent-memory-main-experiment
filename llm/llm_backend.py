@@ -919,7 +919,65 @@ class LLMLastWrite(LLMReaderMixin, LastWriteWins):
         return [n for n in self.notes if n.ent == e]
 
 
+# (A) Person-filtered append-only store (exploratory; authors, 26 December 2026; review point: KernelWrite reads only
+#     the notes about the person asked about, the full-context agent the whole history). Writes as the full-context
+#     agent (every message appended, nothing replaced or deleted, no model in the write path); questions are answered
+#     from every stored note about the person of the question, in the same store-context format as KernelWrite.
+class LLMPersonAppend(LLMReaderMixin, FullContext):
+    """Person-filtered append-only store (exploratory)."""
+    name = "Person-filtered append-only store"
+
+    def notes_for(self, q, e):
+        return [n for n in self.notes if n.ent == e]
+
+
+# (B) Random deletion matched to KernelWrite (exploratory; authors, 26 December 2026; review point: does KernelWrite
+#     just forget?). The store is the person-filtered append-only store; at each read the person's notes are cut, at
+#     random, to the number of notes about that person that KernelWrite (model decides the writes, version 2) held at
+#     the same read (same model, seed, case, person and stage, before or after the input), taken from KernelWrite's
+#     saved read contexts (llm/explo_kw_sizes.py). The number of individual DELETE events is not saved in the rows or
+#     contexts, so the match is on the stored note count. Random choice: random.Random(f"20261226|model|seed|case|
+#     person|stage") over the person's notes ordered by time and text; one subset per (person, stage), drawn
+#     independently for the two stages. Where KernelWrite held more notes than the store has, every note is kept
+#     (counted in `capped`).
+class LLMRandomDelete(LLMPersonAppend):
+    """Random deletion matched to KernelWrite (exploratory)."""
+    name = "Random deletion matched to KernelWrite"
+    sizes = None        # {"model|seed|case|person|stage": number of notes}, set by run_llm.py --matched-sizes
+    seed_tag = "20261226"
+
+    def set_case(self, model, seed, case):
+        self.key = (model, int(seed), int(case))
+        self._first_read_writes = None
+        self._subsets = {}
+        self.capped = 0
+
+    def notes_for(self, q, e):
+        if self.sizes is None:
+            raise RuntimeError("Random deletion matched to KernelWrite needs run_llm.py --matched-sizes")
+        if self._first_read_writes is None:
+            self._first_read_writes = self.writes
+        stage = "before" if self.writes == self._first_read_writes else "after"
+        if (e, stage) not in self._subsets:
+            model, seed, case = self.key
+            k = f"{model}|{seed}|{case}|{e}|{stage}"
+            if k not in self.sizes:
+                raise KeyError(f"no KernelWrite note count for {k}")
+            m = int(self.sizes[k])
+            pool = sorted((n for n in self.notes if n.ent == e), key=lambda n: (n.t, n.text))
+            if m >= len(pool):
+                self.capped += m > len(pool)
+                keep = pool
+            else:
+                import random
+                keep = random.Random(f"{self.seed_tag}|{model}|{seed}|{case}|{e}|{stage}").sample(pool, m)
+            self._subsets[(e, stage)] = keep
+        return list(self._subsets[(e, stage)])
+
+
 # exploratory systems: run only when named (run_llm.py --systems); never part of "all", of table6.py or of the
 # confirmatory rows
-EXPLORATORY_SYSTEMS = {"Last-write-wins store": (LLMLastWrite, False)}
+EXPLORATORY_SYSTEMS = {"Last-write-wins store": (LLMLastWrite, False),
+                       "Person-filtered append-only store": (LLMPersonAppend, False),
+                       "Random deletion matched to KernelWrite": (LLMRandomDelete, False)}
 ALL_SYSTEMS = dict(SYSTEMS, **EXPLORATORY_SYSTEMS)

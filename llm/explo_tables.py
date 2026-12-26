@@ -11,6 +11,11 @@ overwritten):
                 writes (same reader, kernel writes) and the full-context agent
       python llm/explo_tables.py lww --model qwen3-8b --lww results_llm/explo_lww/rows_qwen3-8b \
           --final results_llm/final_e2_qwen3-8b --out results_llm/explo_lww/summary_qwen3-8b
+  controls      person-filtered append-only store and random deletion matched to KernelWrite (review points: reading
+                only the person's notes; "does KernelWrite just forget?"): five postulates overall and per input class,
+                added over the full-context agent, and KernelWrite (model decides the writes) minus each control
+      python llm/explo_tables.py controls --model qwen3-8b --controls results_llm/explo_controls_e2/rows_qwen3-8b \
+          --final results_llm/final_e2_qwen3-8b --out results_llm/explo_controls_e2/summary_qwen3-8b
   phi-check     the Phi-4-mini KernelWrite rerun on test seed 1000 against the stored final rows (exit 1 on any
                 difference, with the differences listed)
       python llm/explo_tables.py phi-check --rerun results_llm/explo_phi_diag/rows_e2 --final results_llm/final_e2_phi4-mini
@@ -39,6 +44,8 @@ PNAME = {"success": "success", "consistency": "consistency", "inclusion": "inclu
 FC, KM, KX = "FullContext", "KernelWrite (model decides the writes)", "KernelWrite with exact writes (upper bound)"
 FCR = "Full-context agent with recency instruction"
 LWW = "Last-write-wins store"
+PFA = "Person-filtered append-only store"
+RDM = "Random deletion matched to KernelWrite"
 CLASSES = ["consistent", "redundant", "direct", "indirect", "mixed", "joint", "retract"]
 SEED = 20261226
 COMPARE = ("success", "consistency", "inclusion", "vacuity", "relevance", "answers", "decisions", "bad_json")
@@ -226,6 +233,71 @@ def cmd_lww(a):
     print(f"written {md} and {csvp}")
 
 
+def cmd_controls(a):
+    rows = load(a.final) + load(a.controls)
+    d = by_sys(rows, a.model)
+    systems = [FC, KM, KX, PFA, RDM]
+    check_complete(d, systems, a.model, a.expected_cases)
+    rng = random.Random(SEED)
+    md, csvp = out_paths(a.out, ["controls_summary.md", "controls_summary.csv"])
+    L = [HEADER, "", f"# Person-filtered and random-deletion controls: {a.model} (exploratory)", "",
+         "Person-filtered append-only store: every message stored, nothing replaced or deleted, no model in the write path; "
+         "questions read from every stored note about the person asked about (KernelWrite's store-context format). Random "
+         "deletion matched to KernelWrite: the same store, cut at random at each read to the number of notes about that "
+         "person that KernelWrite (model decides the writes) held at the same read. Reader e2 for both; the other systems' "
+         "rows are the confirmatory final rows, unchanged.", "",
+         "Overall, violation % [95% seed CI]:", "", "| System | " + " | ".join(PNAME[k] for k in POST) + " |", "|---|" + "---|" * len(POST)]
+    recs = []
+    for s in systems:
+        rs = list(d[s].values())
+        cells = []
+        for k in POST:
+            v, cnt, lo, hi = rate_ci(rs, k, rng, a.resamples)
+            cells.append(f"{100 * v:.1f} {ci_str(lo, hi)}" + (f" (n={cnt})" if cnt != len(rs) else "") if v is not None else "")
+            recs.append(dict(model=a.model, system=s, cls="all", postulate=PNAME[k], comparison="rate", value=v, n=cnt, seed_ci=f"{lo}..{hi}", case_ci=""))
+        L.append(f"| {s} | " + " | ".join(cells) + " |")
+    pairs = [(s, FC, f"{s} minus the full-context agent") for s in (PFA, RDM)] + \
+            [(KM, s, f"KernelWrite (model decides the writes) minus {s}") for s in (PFA, RDM)]
+    for x, y, title in pairs:
+        L += ["", f"{title}, paired per case (pp [95% seed CI] [95% case CI]):", "",
+              "| " + " | ".join(PNAME[k] for k in POST) + " |", "|" + "---|" * len(POST)]
+        cells = []
+        for k in POST:
+            r = added(d[x], d[y], k, rng, a.resamples)
+            cells.append("" if r is None else f"{100 * r['pp']:.1f} {ci_str(*r['seed'])} {ci_str(*r['case'])}")
+            if r:
+                recs.append(dict(model=a.model, system=x, cls="all", postulate=PNAME[k], comparison=f"minus {y}", value=r["pp"], n=r["n"],
+                                 seed_ci="{}..{}".format(*r["seed"]), case_ci="{}..{}".format(*r["case"])))
+        L.append("| " + " | ".join(cells) + " |")
+    L += ["", "Answer-level inconsistency, KernelWrite (model decides the writes) minus each control, 90% case interval "
+              "(effect estimate; exploratory, no test):", "", "| Control | Cases | pp | 90% CI (cases) |", "|---|---|---|---|"]
+    for s in (PFA, RDM):
+        h = added(d[KM], d[s], "consistency", rng, a.resamples, level=0.90)
+        L.append(f"| {s} | {h['n']} | {100 * h['pp']:.1f} | {ci_str(*h['case'])} |")
+        recs.append(dict(model=a.model, system=KM, cls="all", postulate="consistency", comparison=f"minus {s} (90% case CI)",
+                         value=h["pp"], n=h["n"], seed_ci="", case_ci="{}..{}".format(*h["case"])))
+    L += ["", "By input class (violation %; n in brackets where a postulate is undefined for some cases):", "",
+          "| Input class | System | " + " | ".join(PNAME[k] for k in POST) + " |", "|---|---|" + "---|" * len(POST)]
+    for c in CLASSES:
+        for s in systems:
+            rs = [r for r in d[s].values() if r["cls"] == c]
+            cells = []
+            for k in POST:
+                v, cnt = T6.rate(rs, k)
+                cells.append("" if v is None else (f"{100 * v:.1f}" + (f" ({cnt})" if cnt != len(rs) else "")))
+                recs.append(dict(model=a.model, system=s, cls=c, postulate=PNAME[k], comparison="rate", value=v, n=cnt, seed_ci="", case_ci=""))
+            L.append(f"| {c} | {s} | " + " | ".join(cells) + " |")
+    open(md, "w").write("\n".join(L) + "\n")
+    with open(csvp, "w", newline="") as fh:
+        fh.write(HEADER + "\n")
+        w = csv.DictWriter(fh, fieldnames=["model", "system", "cls", "postulate", "comparison", "value", "n", "seed_ci", "case_ci"])
+        w.writeheader()
+        for r in recs:
+            w.writerow(r)
+    print("\n".join(L))
+    print(f"written {md} and {csvp}")
+
+
 def load_raw_csv(folder):
     out = {}
     for p in sorted(glob.glob(os.path.join(folder, "rows_*.csv"))):
@@ -371,6 +443,81 @@ def cmd_phi_classify(a):
     print(f"written {md} and {csvp}")
 
 
+def cmd_phi_took(a):
+    """Exploratory (review): the "took the input" subset defined from the input's own saved write decision, not from
+    the success flag. Took the input = an applied ADD or UPDATE event of the input's own write states the input, or the
+    reply was malformed (the write path then adds the new facts). Seed of the diagnosis only."""
+    n, diffs, rerun = phi_check(a.rerun, a.final, a.model, a.seed)
+    if diffs or n == 0:
+        cmd_phi_check(a)
+    md, csvp = out_paths(a.out, ["phi_took_input.md", "phi_took_input.csv"])
+    recs = {}
+    for p in sorted(glob.glob(os.path.join(a.raw, "*.jsonl"))):
+        for line in open(p, encoding="utf-8"):
+            r = json.loads(line)
+            if r.get("kind") == "decision" and r.get("system") == KM and int(r.get("seed", -1)) == a.seed:
+                c = int(r["case"])
+                if c not in recs or r["call"] > recs[c]["call"]:
+                    recs[c] = r
+    ctx = {}
+    for p in sorted(glob.glob(os.path.join(a.rerun_contexts, "**", "contexts_*.jsonl"), recursive=True)):
+        for line in open(p, encoding="utf-8"):
+            r = json.loads(line)
+            if r.get("kind") == "case" and r.get("system") == KM:
+                ctx[int(r["case"])] = r
+    cases = sorted(k[3] for k in rerun)
+    missing = [c for c in cases if c not in recs or c not in ctx]
+    if missing:
+        sys.exit(f"stopped: no raw decision or context for cases {missing}")
+    fin = load(a.final)
+    fc = {r["case"]: r for r in fin if r["model"] == a.model and r["system"] == FC and r["seed"] == a.seed}
+    km = {r["case"]: r for r in fin if r["model"] == a.model and r["system"] == KM and r["seed"] == a.seed}
+    if set(fc) != set(cases) or set(km) != set(cases):
+        sys.exit("stopped: the final rows do not cover the rerun's cases")
+    out = []
+    for c in cases:
+        cat, how, _ = classify_write(recs[c], [tuple(l) for l in ctx[c]["phi"]], None)
+        took = cat.startswith("other: an event states") or how == "malformed"
+        out.append(dict(case=c, cls=km[c]["cls"], category=cat, parse=how, took_input=took,
+                        km_success_violation=km[c]["success"], km_inconsistent=km[c]["consistency"],
+                        fc_inconsistent=fc[c]["consistency"]))
+    rng = random.Random(SEED)
+    L = [HEADER, "", f"# {a.model}, test seed {a.seed}: KernelWrite (model decides the writes) on cases where its write took "
+         "the input, defined from the saved write decision (exploratory)", "",
+         "- Took the input: an applied ADD or UPDATE of the input's own write states the input (template parser, or the person's "
+         "name and the value word), or the reply was malformed (the write path then adds the new facts).",
+         f"- Only the {len(cases)} cases of seed {a.seed} have saved write decisions (diagnosis job); the earlier subset over all "
+         "210 cases used the success flag.", "",
+         "| Subset | Cases | KernelWrite success viol. % | KernelWrite inconsistent % | Full-context inconsistent % | "
+         "KernelWrite minus full-context, pp [95% case CI] |", "|---|---|---|---|---|---|"]
+    for name, sub in (("took the input", [r for r in out if r["took_input"]]), ("did not take the input", [r for r in out if not r["took_input"]]),
+                      ("all", out)):
+        if not sub:
+            L.append(f"| {name} | 0 | | | | |")
+            continue
+        pct = lambda k: 100 * sum(1 for r in sub if r[k] is True) / len(sub)
+        d = [(r["case"], float(r["km_inconsistent"] is True) - float(r["fc_inconsistent"] is True)) for r in sub]
+        stat = lambda pool: sum(v for _, v in pool) / len(pool) if pool else None
+        lo, hi = T6.boot({k: [(k, v)] for k, v in d}, stat, a.resamples, rng)
+        L.append(f"| {name} | {len(sub)} | {pct('km_success_violation'):.1f} | {pct('km_inconsistent'):.1f} | {pct('fc_inconsistent'):.1f} | "
+                 f"{100 * stat(d):.1f} {ci_str(lo, hi)} |")
+    xt = {}
+    for r in out:
+        xt[(r["took_input"], r["km_success_violation"] is True)] = xt.get((r["took_input"], r["km_success_violation"] is True), 0) + 1
+    L += ["", "Agreement with the earlier definition (success flag):", "",
+          "| | success holds | success violated |", "|---|---|---|",
+          f"| took the input (write decision) | {xt.get((True, False), 0)} | {xt.get((True, True), 0)} |",
+          f"| did not take the input | {xt.get((False, False), 0)} | {xt.get((False, True), 0)} |"]
+    open(md, "w").write("\n".join(L) + "\n")
+    with open(csvp, "w", newline="") as fh:
+        fh.write(HEADER + "\n")
+        w = csv.DictWriter(fh, fieldnames=list(out[0]))
+        w.writeheader()
+        w.writerows(out)
+    print("\n".join(L))
+    print(f"written {md} and {csvp}")
+
+
 def cmd_meme_shared(a):
     import meme_transfer as MT
     frozen, _ = MT.load_frozen(a.frozen)
@@ -434,20 +581,24 @@ def main():
     p.add_argument("--final", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("lww"); p.add_argument("--model", required=True); p.add_argument("--lww", required=True)
     p.add_argument("--final", required=True); p.add_argument("--out", required=True)
+    p = sub.add_parser("controls"); p.add_argument("--model", required=True); p.add_argument("--controls", required=True)
+    p.add_argument("--final", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("phi-check"); p.add_argument("--rerun", required=True); p.add_argument("--final", required=True)
     p = sub.add_parser("phi-classify"); p.add_argument("--rerun", required=True); p.add_argument("--final", required=True)
+    p.add_argument("--raw", required=True); p.add_argument("--rerun-contexts", required=True); p.add_argument("--out", required=True)
+    p = sub.add_parser("phi-took"); p.add_argument("--rerun", required=True); p.add_argument("--final", required=True)
     p.add_argument("--raw", required=True); p.add_argument("--rerun-contexts", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("meme-shared"); p.add_argument("--rows", required=True); p.add_argument("--out", required=True)
     p.add_argument("--frozen", default=os.path.join(HERE, "..", "meme_frozen", "meme_questions_v1.json"))
     for sp in sub.choices.values():
         sp.add_argument("--resamples", type=int, default=2000)
-    for k in ("recency", "lww"):
+    for k in ("recency", "lww", "controls"):
         sub.choices[k].add_argument("--expected-cases", type=int, default=0, help="default 210 (qwen3-14b 84); tests: from the mock run")
-    for k in ("phi-check", "phi-classify"):
+    for k in ("phi-check", "phi-classify", "phi-took"):
         sub.choices[k].add_argument("--model", default="phi4-mini")
         sub.choices[k].add_argument("--seed", type=int, default=1000)
     a = ap.parse_args()
-    {"recency": cmd_recency, "lww": cmd_lww, "phi-check": cmd_phi_check, "phi-classify": cmd_phi_classify,
+    {"recency": cmd_recency, "lww": cmd_lww, "controls": cmd_controls, "phi-check": cmd_phi_check, "phi-classify": cmd_phi_classify, "phi-took": cmd_phi_took,
      "meme-shared": cmd_meme_shared}[a.cmd](a)
 
 

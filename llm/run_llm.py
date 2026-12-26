@@ -178,6 +178,9 @@ def main():
     ap.add_argument("--raw-test-diagnosis", action="store_true",
                     help="EXPLORATORY (26 December 2026): allow --save-raw in test mode for one test seed and one system, under a "
                          "tag starting with explo_ (the Phi-4-mini KernelWrite diagnosis); results go only to that tag")
+    ap.add_argument("--matched-sizes", default=None,
+                    help="EXPLORATORY (26 December 2026): JSON from llm/explo_kw_sizes.py with KernelWrite's note counts per "
+                         "(model, seed, case, person, stage); required by 'Random deletion matched to KernelWrite'")
     a = ap.parse_args()
     shard = parse_shard(a.shard)
     if a.save_raw and a.mode != "debug":
@@ -193,6 +196,15 @@ def main():
         if n not in L.ALL_SYSTEMS:
             sys.exit(f"unknown system {n!r}; choose from {list(L.ALL_SYSTEMS)}")
     exploratory = sorted(n for n in names if n in L.EXPLORATORY_SYSTEMS)
+    sizes_sha = None
+    if "Random deletion matched to KernelWrite" in names:
+        if not a.matched_sizes:
+            sys.exit("refused: 'Random deletion matched to KernelWrite' needs --matched-sizes (llm/explo_kw_sizes.py)")
+        sizes_sha = file_hash(a.matched_sizes)
+        sz = json.load(open(a.matched_sizes))
+        if sz.get("model") != a.model:
+            sys.exit(f"refused: {a.matched_sizes} holds KernelWrite counts of {sz.get('model')!r}, not {a.model!r}")
+        L.LLMRandomDelete.sizes = sz["sizes"]
     if exploratory and not a.tag.startswith("explo_"):
         sys.exit(f"refused: exploratory systems {exploratory} write only under a tag starting with explo_ (got {a.tag!r})")
 
@@ -223,7 +235,7 @@ def main():
                                   fallback="bare_list_events after the parser fails"),
                 generation_max_new_tokens=L.GEN_MAX_NEW_TOKENS if a.read_mode == "generate" else None,
                 save_contexts=a.save_contexts, exploratory=bool(exploratory) or bool(a.raw_test_diagnosis),
-                extra_variants_sha256=L.extra_variants_hash())
+                extra_variants_sha256=L.extra_variants_hash(), matched_sizes=a.matched_sizes, matched_sizes_sha256=sizes_sha)
     prov_path = os.path.join(outdir, f"provenance_{a.model}_{a.embedder}_{started.strftime('%Y%m%dT%H%M%SZ')}"
                                      f"{stag.replace('.', '_')}_pid{os.getpid()}.json")
     if a.save_raw:
@@ -276,6 +288,8 @@ def main():
                         continue
                     clear_cache()
                     s = cls(emb, case["n_ent"]); s.llm = llm; s.name = name
+                    if hasattr(s, "set_case"):      # exploratory random-deletion control: case key for the matched counts
+                        s.set_case(a.model, seed, case["id"])
                     buf, mems, stage = [], {}, {"now": "before"}
                     if a.save_contexts:
                         def sink(prompt, options, kind, ans, ans_n, name=name, ents=ents, case=case, seed=seed, buf=buf, mems=mems, stage=stage):
@@ -310,7 +324,8 @@ def main():
                         cf.write(json.dumps(dict(kind="case", model=a.model, embedder=enc, system=name, seed=seed, case=case["id"],
                                                  cls=case["cls"], phi=[list(l) for l in case["phi"].lits], focal=ents[0],
                                                  control=ents[1], reads=len(buf),
-                                                 kernel_fallback=getattr(s, "fallback_used", 0))) + "\n")
+                                                 kernel_fallback=getattr(s, "fallback_used", 0),
+                                                 **({"matched_capped": s.capped} if hasattr(s, "capped") else {}))) + "\n")
                         for mid, mem in mems.items():
                             cf.write(json.dumps(dict(kind="memory", id=mid, text=mem), ensure_ascii=False) + "\n")
                         for rec in buf:

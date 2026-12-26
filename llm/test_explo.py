@@ -161,6 +161,17 @@ def main():
                   "--rerun-contexts", os.path.join(out, "explo_phi_diag"), "--out", os.path.join(out, "explo_phi_diag", "summary"),
                   "--model", "mock", "--seed", "2000"])
         check(pr.returncode == 0 and "Success-failure cases" in pr.stdout, "phi-classify runs after a passing check")
+        pr = run(["llm/explo_tables.py", "phi-took", "--rerun", ph, "--final", final, "--raw", os.path.join(out, "explo_phi_diag", "raw"),
+                  "--rerun-contexts", os.path.join(out, "explo_phi_diag"), "--out", os.path.join(out, "explo_phi_diag", "took"),
+                  "--model", "mock", "--seed", "2000", "--resamples", "200"])
+        tk = os.path.join(out, "explo_phi_diag", "took", "phi_took_input.csv")
+        ok_t = pr.returncode == 0 and os.path.exists(tk)
+        if ok_t:
+            trs = list(csv.DictReader(open(tk).readlines()[1:]))
+            nfin = sum(1 for p_ in glob.glob(os.path.join(final, "rows_*.csv")) for r in csv.DictReader(open(p_))
+                       if r["system"] == "KernelWrite (model decides the writes)" and r["seed"] == "2000")
+            ok_t = len(trs) == nfin and all(r["took_input"] in ("True", "False") for r in trs) and "Agreement with the earlier" in pr.stdout
+        check(ok_t, "phi-took: every case of the seed classified from its saved write decision, with the agreement table")
         raws = [json.loads(l) for p in glob.glob(os.path.join(out, "explo_phi_diag", "raw", "*.jsonl")) for l in open(p)]
         check(any(r["kind"] == "decision" and r["text"].startswith(L.KERNEL_REPLY_PREFILL) for r in raws), "raw records hold the pre-filled decision replies")
         prov = [json.load(open(p)) for p in glob.glob(os.path.join(out, "explo_lww", "provenance_*.json"))]
